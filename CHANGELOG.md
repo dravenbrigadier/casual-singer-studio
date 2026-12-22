@@ -1,5 +1,13 @@
 # Novità
 
+## 0.5.0 (22 dicembre 2026)
+
+- **Grafica nuova, «Palco»**, su tutte le pagine: testo grande al centro, note e voce sotto, comandi essenziali.
+- **Mix sul palco**: trascini la base, la tua voce e i cori. In avanti si sentono più forte, indietro più piano; i cori anche a destra e a sinistra.
+- La scaletta delle canzoni sostituisce lo scaffale. L'onda del brano è sempre in basso e ci si sposta con un clic.
+- Volume della tua voce in cuffia e riverbero sono accanto al tasto rosso, che si allarga con il microfono.
+- Nuova icona. Dopo aver mosso un cursore, spazio e `R` funzionano ancora.
+
 ## 0.4.0 (22 dicembre 2026)
 
 - **Voce in cuffia quasi in tempo reale**: il programma usa WASAPI a bassa latenza, o in modo esclusivo se la scheda non offre di meglio. Nessun driver da installare. Il ritardo si legge nella pagina Registra, il percorso si sceglie nelle Impostazioni.

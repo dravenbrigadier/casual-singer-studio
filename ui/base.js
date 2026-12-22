@@ -47,7 +47,7 @@ function finestra(html,{ok='Conferma',no='Annulla',largo=false,rosso=false,dopo}
   d.fine?.();
   d.onclick=null;
   d.className=largo?'largo':'';
-  d.innerHTML=`<form method="dialog">${html}<div class="piede">${no?`<button type="button" class="tasto carta" data-no>${esc(no)}</button>`:''}${ok?`<button class="tasto ${rosso?'rosso':'acceso'}" value="ok">${esc(ok)}</button>`:''}</div></form>`;
+  d.innerHTML=`<form method="dialog">${html}<div class="piede">${no?`<button type="button" class="tasto" data-no>${esc(no)}</button>`:''}${ok?`<button class="tasto ${rosso?'rosso':'primo'}" value="ok">${esc(ok)}</button>`:''}</div></form>`;
   return new Promise(r=>{
     const f=$('form',d);let out=null;
     f.onsubmit=()=>{out=Object.fromEntries(new FormData(f))};
@@ -55,36 +55,21 @@ function finestra(html,{ok='Conferma',no='Annulla',largo=false,rosso=false,dopo}
     d.fine=()=>{d.fine=null;r(out)};
     // L'evento arriva in ritardo: se intanto si è aperta un'altra finestra non la riguarda
     d.onclose=()=>{if(!d.open)d.fine?.()};
-    d.showModal();dopo?.(d);
+    d.showModal();$$('input[type=range]',d).forEach(riempi);dopo?.(d);
   });
 }
 const chiedi=(titolo,testo,ok,rosso)=>finestra(`<h2>${esc(titolo)}</h2><p>${esc(testo)}</p>`,{ok,rosso});
 
-/** Manopola: trascina in verticale, rotella, frecce, doppio clic per il valore iniziale. */
-function pot({id,nome,v,min=0,max=1,def=v,step=(max-min)/50,f=x=>Math.round(x*100)+'%'}){
-  return `<div class="pot" data-pot="${id}" data-v="${v}" data-min="${min}" data-max="${max}" data-def="${def}" data-step="${step}">
-  <svg viewBox="-32 -32 64 64" tabindex="0" role="slider" aria-label="${esc(nome)}" aria-valuemin="${min}" aria-valuemax="${max}">
-  ${Array.from({length:11},(_,i)=>{const a=(-135+27*i)*Math.PI/180;return `<line x1="${Math.sin(a)*26.5}" y1="${-Math.cos(a)*26.5}" x2="${Math.sin(a)*31}" y2="${-Math.cos(a)*31}" stroke="#f3f1e6" stroke-opacity="${i%5?.55:1}" stroke-width="1.6"/>`}).join('')}
-  <circle r="23.5" cy="2.5" fill="#0007"/><circle r="23" fill="#17191a"/><circle r="23" fill="none" stroke="#ffffff2e"/>
-  <g class="g"><path d="${Array.from({length:24},(_,i)=>{const a=i*Math.PI/12,b=a+.13;return `M${Math.sin(a)*23} ${-Math.cos(a)*23}L${Math.sin(b)*21} ${-Math.cos(b)*21}`}).join('')}" stroke="#4b5153" stroke-width="1.4"/>
-  <circle r="15.5" fill="#262a2c"/><circle r="15.5" fill="none" stroke="#ffffff22"/><rect x="-1.6" y="-23" width="3.2" height="14" rx="1" fill="#f3f1e6"/></g></svg>
-  <span>${esc(nome)}</span><output></output></div>`;
+/** Cursore con nome e valore. Doppio clic per tornare al valore iniziale. */
+function pot({id,nome,v,min=0,max=1,def=v,step=(max-min)/100}){
+  return `<label class="pot" data-pot="${id}" data-def="${def}"><span>${esc(nome)}<output></output></span><input type="range" min="${min}" max="${max}" step="${step}" value="${v}"></label>`;
 }
 const potF={};
-function mostraPot(p){
-  const {v,min,max}=p.dataset,k=(v-min)/(max-min);
-  $('.g',p).setAttribute('transform',`rotate(${-135+270*k})`);
-  const t=(potF[p.dataset.pot]||(x=>Math.round(x*100)+'%'))(+v);$('output',p).textContent=t;
-  const s=$('svg',p);s.setAttribute('aria-valuenow',v);s.setAttribute('aria-valuetext',t);
-}
+const riempi=i=>i.style.setProperty('--k',(i.value-i.min)/(i.max-i.min)*100+'%');
+function mostraPot(p){const i=$('input',p),t=(potF[p.dataset.pot]||(x=>Math.round(x*100)+'%'))(+i.value);$('output',p).textContent=t;i.setAttribute('aria-valuetext',t);riempi(i)}
+/** `cb(id, valore, fine)`: `fine` è vero quando si lascia il cursore. */
 function pots(root,cb){
-  $$('.pot',root).forEach(p=>{
-    const s=$('svg',p),d=p.dataset,[min,max,def,step]=[+d.min,+d.max,+d.def,+d.step];
-    const put=(v,fine)=>{v=Math.min(max,Math.max(min,Math.round(v/step)*step));if(v!==+d.v||fine){d.v=+v.toFixed(4);mostraPot(p);cb(d.pot,+d.v,!!fine)}};
-    s.onpointerdown=e=>{s.setPointerCapture(e.pointerId);const y=e.clientY,v=+d.v;s.onpointermove=m=>put(v+(y-m.clientY)/(m.shiftKey?600:150)*(max-min));s.onpointerup=s.onpointercancel=()=>{s.onpointermove=s.onpointerup=null;put(+d.v,true)}};
-    s.ondblclick=()=>put(def,true);
-    let w;s.addEventListener('wheel',e=>{e.preventDefault();put(+d.v-Math.sign(e.deltaY)*step);clearTimeout(w);w=setTimeout(()=>put(+d.v,true),250)},{passive:false});
-    s.onkeydown=e=>{const k={ArrowUp:1,ArrowRight:1,ArrowDown:-1,ArrowLeft:-1,PageUp:5,PageDown:-5}[e.key];if(k){e.preventDefault();e.stopPropagation();put(+d.v+k*step,true)}};
-    mostraPot(p);
-  });
+  $$('.pot',root).forEach(p=>{const i=$('input',p),va=fine=>{mostraPot(p);cb(p.dataset.pot,+i.value,fine)};
+    i.oninput=()=>va(false);i.onchange=()=>va(true);i.ondblclick=()=>{i.value=p.dataset.def;va(true)};mostraPot(p)});
 }
+document.addEventListener('input',e=>{if(e.target.type==='range')riempi(e.target)});

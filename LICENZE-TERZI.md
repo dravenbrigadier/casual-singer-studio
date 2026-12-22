@@ -18,7 +18,7 @@ Casual Singer Studio è distribuito con licenza MIT. Contiene o scarica i compon
 | Freeverb, di Jezar at Dreampoint | algoritmo di riverbero, riscritto in Rust | pubblico dominio |
 | [Symphonia](https://github.com/pdeljanov/Symphonia) | lettura dei file audio | MPL 2.0 |
 | [Tauri](https://tauri.app/) e le librerie Rust in `Cargo.toml` | finestra e motore | MIT oppure Apache 2.0, salvo dove indicato |
-| Caratteri National Park, Courier Prime, Covered By Your Grace | interfaccia | SIL Open Font License 1.1 |
+| Caratteri Red Hat Display e Red Hat Text | interfaccia | SIL Open Font License 1.1 |
 
 Gli avvisi di ONNX Runtime e la licenza di GeneralUser GS sono in `licenze/`, quelli dei caratteri in `ui/fonts/`.
 

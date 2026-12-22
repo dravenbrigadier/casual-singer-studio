@@ -7,32 +7,27 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header id="legno" data-tauri-drag-region>
-  <div id="targa" data-tauri-drag-region><img src="img/marchio.png" alt="" data-tauri-drag-region><span data-tauri-drag-region>Casual Singer Studio</span></div>
-  <nav id="nav" aria-label="Sezioni"></nav>
-  <div id="fin"><button data-win="min" aria-label="Riduci a icona"><i class="m"></i></button><button data-win="max" aria-label="Ingrandisci"><i class="q"></i></button><button data-win="close" aria-label="Chiudi"><i class="x"></i></button></div>
+<header id="testa" data-tauri-drag-region>
+  <div id="sx" data-tauri-drag-region></div>
+  <nav id="nav" aria-label="Passaggi" data-tauri-drag-region></nav>
+  <div id="dx" data-tauri-drag-region></div>
+  <div id="fin"><button data-win="min" aria-label="Riduci a icona"><svg width="12" height="12" aria-hidden="true"><path d="M1 6h10"/></svg></button><button data-win="max" aria-label="Ingrandisci"><svg width="12" height="12" aria-hidden="true"><path d="M1.5 1.5h9v9h-9z"/></svg></button><button data-win="close" aria-label="Chiudi"><svg width="12" height="12" aria-hidden="true"><path d="m1.5 1.5 9 9m0-9-9 9"/></svg></button></div>
 </header>
 <main id="piano" tabindex="-1"></main>
-<section id="banco" aria-label="Banco">
-  <div id="nastro">
-    <canvas id="bobine" width="300" height="150" aria-hidden="true"></canvas>
-    <div id="trasporto">
-      <output id="conta" aria-label="Posizione">0:00.0</output>
-      <div class="tasti">
-        <button data-act="inizio" title="Torna all'inizio (Home)" aria-label="Torna all'inizio"><i class="ic-inizio"></i></button>
-        <button data-act="play" id="b-play" title="Ascolta o ferma (barra spaziatrice)" aria-label="Ascolta"><i class="ic-play"></i></button>
-        <button data-act="rec" id="b-rec" title="Registra (R)" aria-label="Registra"><i class="ic-rec"></i></button>
-      </div>
-    </div>
+<footer id="banco" aria-label="Ascolto e registrazione">
+  <div id="linea"><output id="conta" aria-label="Posizione">0:00</output><canvas id="onda" aria-label="Il brano: clicca per spostarti"></canvas><span id="durata"></span></div>
+  <div id="trasporto">
+    <button data-act="inizio" title="Torna all'inizio (Home)" aria-label="Torna all'inizio"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3v14M17 3v14L7 10z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg></button>
+    <button data-act="rec" id="b-rec" title="Registra (R)" aria-label="Registra"><i></i></button>
+    <button data-act="play" id="b-play" title="Ascolta o ferma (barra spaziatrice)" aria-label="Ascolta"><svg class="va" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3v14l12-7z"/></svg><svg class="fermo" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h3.5v14H5zM11.500 3H15v14h-3.500z"/></svg></button>
   </div>
-  <div id="strumenti">
-    <figure><canvas id="vu-l" width="240" height="150"></canvas><figcaption>Sinistra</figcaption></figure>
-    <figure><canvas id="vu-r" width="240" height="150"></canvas><figcaption>Destra</figcaption></figure>
-    <figure><canvas id="vu-m" width="240" height="150"></canvas><figcaption>Microfono</figcaption></figure>
+  <div id="ritorno">
+    <label class="corsoio"><span>La tua voce in cuffia</span><input type="range" min="0" max="100" data-h="gain"><output></output></label>
+    <label class="corsoio"><span>Riverbero</span><input type="range" min="0" max="100" data-h="rev"><output></output></label>
   </div>
-  <div id="fader"></div>
-</section>
-<div id="barra" role="status" hidden><div class="spia"></div><span id="barra-t"></span><div class="corsa"><b></b></div><button data-act="annulla" class="piccolo">Annulla</button></div>
+  <div id="livelli" role="img" aria-label="Livello in uscita"><i></i><i></i></div>
+</footer>
+<div id="barra" role="status" hidden><span id="barra-t"></span><div class="corsa"><b></b></div><button data-act="annulla" class="tasto piccolo">Annulla</button></div>
 <div id="avvisi" role="status" aria-live="polite"></div>
 <dialog id="dlg"></dialog>
 <script src="base.js"></script>

@@ -1,10 +1,10 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.4.0-d0301f?style=for-the-badge&labelColor=3a2013" alt="Versione 0.4.0">
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-54635f?style=for-the-badge&labelColor=3a2013" alt="Windows 10 e 11">
-  <img src="https://img.shields.io/badge/Rust-Tauri%202-54635f?style=for-the-badge&labelColor=3a2013&logo=rust&logoColor=white" alt="Rust e Tauri 2">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-54635f?style=for-the-badge&labelColor=3a2013" alt="Licenza MIT"></a>
+  <img src="https://img.shields.io/badge/versione-0.5.0-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.0">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Windows 10 e 11">
+  <img src="https://img.shields.io/badge/Rust-Tauri%202-7d5c8f?style=for-the-badge&labelColor=260d18&logo=rust&logoColor=white" alt="Rust e Tauri 2">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Licenza MIT"></a>
 </p>
 
 <p align="center">
@@ -18,18 +18,18 @@
 ---
 
 > [!NOTE]
-> **Versione 0.4.0, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
+> **Versione 0.5.0, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
 
-Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando fermi il nastro la tua voce è già intonata, ripulita e mixata con la base. Tutto gira sul tuo computer: nessun account, nessun file inviato fuori.
+Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando ti fermi la tua voce è già intonata, ripulita e mixata con la base. Tutto gira sul tuo computer: nessun account, nessun file inviato fuori.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/schermate/01-registra.jpg" alt="Registrazione con il testo a tempo"><p align="center"><sub><b>Registra</b>: testo a tempo, melodia da seguire e la tua nota in rosso</sub></p></td>
+<td width="50%"><img src="docs/schermate/01-registra.jpg" alt="Registrazione con il testo a tempo"><p align="center"><sub><b>Canta</b>: testo a tempo, melodia da seguire e la tua voce in oro</sub></p></td>
 <td width="50%"><img src="docs/schermate/02-intonazione.jpg" alt="Editor delle note"><p align="center"><sub><b>Intonazione</b>: ogni nota si può spostare a mano</sub></p></td>
 </tr>
 <tr>
 <td><img src="docs/schermate/03-cori.jpg" alt="Cori"><p align="center"><sub><b>Cori</b>: sette voci dentro la tonalità</sub></p></td>
-<td><img src="docs/schermate/04-mix.jpg" alt="Mix"><p align="center"><sub><b>Mix</b>: manopole, oppure «Ottimizza tutto»</sub></p></td>
+<td><img src="docs/schermate/04-mix.jpg" alt="Mix"><p align="center"><sub><b>Mix</b>: sposti ogni voce sul palco, oppure premi «Fai tu, IA»</sub></p></td>
 </tr>
 </table>
 
@@ -39,7 +39,7 @@ Le canzoni nelle immagini sono inventate.
 
 1. **Installa** `CasualSingerStudio-Setup-<versione>.exe`. Non servono permessi di amministratore. Windows può avvisare che l'autore è sconosciuto, perché il programma non è firmato: *Ulteriori informazioni*, poi *Esegui comunque*.
 2. **Nuova canzone**: scegli un file. La prima volta si scaricano i modelli IA necessari.
-3. In **Registra** premi *Misura il ritardo*, una volta per ogni cuffia: così la voce cade a tempo con la base.
+3. In **Canta** apri *Cuffia e microfono* e premi *Misura*, una volta per ogni cuffia: così la voce cade a tempo con la base.
 4. Premi il tasto rosso e canta. Premilo di nuovo per fermare.
 5. Ritocca se vuoi, poi **Mix**, *Esporta la canzone*.
 
@@ -58,7 +58,7 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 - Testo trascritto a tempo con Whisper large-v3 turbo, incollato e allineato, o importato da LRC.
 
 ### Registrazione
-- Ascolto in cuffia con fader separati per base, cantante originale, propria voce e cori.
+- Volumi separati per base, cantante originale, propria voce e cori.
 - Sincronia calcolata dagli istanti reali in cui l'audio esce e rientra, più il ritardo misurato dell'apparecchio.
 - Riprese illimitate. Si può ripartire da qualsiasi punto e unire le frasi cantate meglio.
 - Punteggio da 0 a 100 su intonazione, tempo e note cantate. Cantare un'ottava sopra o sotto vale uguale.
