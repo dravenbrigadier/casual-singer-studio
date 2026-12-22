@@ -1,5 +1,5 @@
 ; Casual Singer Studio: installer per l'utente corrente, senza permessi di amministratore.
-; Uso: makensis -DVERSIONE=0.5.1 -DDA=cartella-con-CasualSingerStudio.exe installer/CasualSingerStudio.nsi
+; Uso: makensis -DVERSIONE=0.5.2 -DDA=cartella-con-CasualSingerStudio.exe installer/CasualSingerStudio.nsi
 ; Con /S /AGGIORNA (usato dal programma) aspetta la chiusura, sostituisce i file e riapre.
 Unicode true
 SetCompressor /SOLID lzma
@@ -116,16 +116,19 @@ Section "${NOME}" SecBase
     SetErrorLevel 2
     Quit
   ${EndIf}
+  ; Icona dei collegamenti. Se un giorno cambia disegno, cambiarle anche il nome:
+  ; Windows ricorda le icone per nome del file e altrimenti mostra quella vecchia
+  File "/oname=palco.ico" "..\icons\icon.ico"
   File "/oname=LEGGIMI.md" "..\README.md"
   File "..\LICENSE"
   File "..\CHANGELOG.md"
   File "..\LICENZE-TERZI.md"
   WriteUninstaller "$INSTDIR\Disinstalla.exe"
-  CreateShortCut "$SMPROGRAMS\${NOME}.lnk" "$INSTDIR\CasualSingerStudio.exe"
+  CreateShortCut "$SMPROGRAMS\${NOME}.lnk" "$INSTDIR\CasualSingerStudio.exe" "" "$INSTDIR\palco.ico"
   WriteRegStr HKCU "${CHIAVE}" "DisplayName" "${NOME}"
   WriteRegStr HKCU "${CHIAVE}" "DisplayVersion" "${VERSIONE}"
   WriteRegStr HKCU "${CHIAVE}" "Publisher" "Stefano Alessandri"
-  WriteRegStr HKCU "${CHIAVE}" "DisplayIcon" "$INSTDIR\CasualSingerStudio.exe"
+  WriteRegStr HKCU "${CHIAVE}" "DisplayIcon" "$INSTDIR\palco.ico"
   WriteRegStr HKCU "${CHIAVE}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${CHIAVE}" "URLInfoAbout" "https://github.com/dravenbrigadier/casual-singer-studio"
   WriteRegStr HKCU "${CHIAVE}" "UninstallString" '"$INSTDIR\Disinstalla.exe"'
@@ -139,8 +142,16 @@ SectionEnd
 Section "Collegamento sul desktop" SecDesktop
   ; Un aggiornamento non rimette il collegamento a chi l'ha tolto
   ${If} $Aggiorna = 0
-    CreateShortCut "$DESKTOP\${NOME}.lnk" "$INSTDIR\CasualSingerStudio.exe"
+  ${OrIf} ${FileExists} "$DESKTOP\${NOME}.lnk"
+    CreateShortCut "$DESKTOP\${NOME}.lnk" "$INSTDIR\CasualSingerStudio.exe" "" "$INSTDIR\palco.ico"
   ${EndIf}
+SectionEnd
+
+Section "-Icone"
+  ; Desktop e menu Start ridisegnano subito le icone
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$DESKTOP\${NOME}.lnk", p 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "$SMPROGRAMS\${NOME}.lnk", p 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
 SectionEnd
 
 Section "-WebView2"
@@ -187,6 +198,7 @@ Section "-un.File"
   Delete "$INSTDIR\onnxruntime.dll"
   Delete "$INSTDIR\DirectML.dll"
   Delete "$INSTDIR\suoni.sf2"
+  Delete "$INSTDIR\palco.ico"
   Delete "$INSTDIR\msvcp140.dll"
   Delete "$INSTDIR\msvcp140_1.dll"
   Delete "$INSTDIR\vcruntime140.dll"

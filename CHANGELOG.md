@@ -1,5 +1,9 @@
 # Novità
 
+## 0.5.2 (22 dicembre 2026)
+
+- Corretto: dopo l'aggiornamento il desktop e il menu Start mostravano ancora l'icona vecchia.
+
 ## 0.5.1 (22 dicembre 2026)
 
 - All'avvio compaiono il logo e il nome del programma. Un clic o un tasto salta l'apertura.
