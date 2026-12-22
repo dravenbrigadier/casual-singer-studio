@@ -205,11 +205,19 @@ if(T){
   T.event.listen('tauri://drag-enter',()=>document.body.classList.add('trascina'));T.event.listen('tauri://drag-leave',()=>document.body.classList.remove('trascina'));
   T.event.listen('tauri://drag-drop',e=>{document.body.classList.remove('trascina');const p=e.payload.paths?.[0];if(p&&!S.rec&&!$('#dlg').open){vai('canzoni');nuova(p)}});
 }
+/** L'apertura resta finché il programma è pronto, e almeno il tempo di leggerla. Un clic o un tasto la salta. */
+const apertura=(()=>{
+  const e=$('#apertura'),inizio=performance.now();let via=false;
+  const chiudi=()=>{if(via)return;via=true;e.classList.add('via');setTimeout(()=>e.remove(),450)};
+  setTimeout(chiudi,12000); // se l'avvio si inceppa, l'errore deve potersi leggere
+  return{pronta(){const salta=v=>{removeEventListener('keydown',salta,true);v?.stopPropagation?.();chiudi()};
+    e.onclick=salta;addEventListener('keydown',salta,true);return new Promise(r=>setTimeout(()=>{salta();r()},Math.max(0,1900-(performance.now()-inizio))))}};
+})();
 (async()=>{
   await Api.listen(evento);
   const i=await call('init').catch(e=>{errore(e);return null});
   if(i){Object.assign(S,{version:i.version,songs:i.songs,set:i.settings,models:i.models,voice:i.voice,link:i.link,choirs:i.choirs});if(i.open){S.v=i.open}}
-  await Promise.all([['400','Testo'],['500','Testo'],['600','Testo'],['700','Insegna'],['800','Insegna']].map(([w,f])=>document.fonts.load(`${w} 14px ${f}`))).catch(()=>{});disegna();banco();tasti();requestAnimationFrame(giro);
+  await Promise.all([['400','Testo'],['500','Testo'],['600','Testo'],['700','Insegna'],['800','Insegna']].map(([w,f])=>document.fonts.load(`${w} 14px ${f}`))).catch(()=>{});disegna();banco();tasti();requestAnimationFrame(giro);await apertura.pronta();
   if(i?.updated)avviso(`Aggiornato alla versione ${i.version}.`,'bene');
   if(i?.engine.error)errore(i.engine.error);
   setTimeout(()=>aggiorna(true),4000);

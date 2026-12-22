@@ -21,6 +21,21 @@ main:focus-visible{outline:0}
 [hidden]{display:none!important}
 .scorre{overflow:auto;scrollbar-width:thin;scrollbar-color:var(--orlo) transparent}
 
+/* ── apertura: si accende la luce, arriva il microfono, poi il nome ── */
+#apertura{position:fixed;inset:0;z-index:30;background:var(--sipario);display:grid;place-content:center;justify-items:center;gap:34px;transition:opacity .4s ease-out,visibility .4s}
+#apertura.via{opacity:0;visibility:hidden}
+#apertura svg{width:clamp(170px,30vh,260px);overflow:visible}
+#apertura ellipse{fill:var(--orlo)}#apertura .viva{fill:var(--oro)}
+#apertura path{fill:none;stroke:var(--luce);stroke-width:5.2;stroke-linecap:round}
+#apertura rect{fill:var(--oro)}#apertura .griglia-m{stroke:var(--sipario);stroke-width:3.2}
+#apertura p{font:800 clamp(44px,5.4vw,76px)/1.1 Insegna,sans-serif;letter-spacing:-.025em;white-space:nowrap}
+#apertura .luce{transform-origin:50px 82px;animation:accende .5s cubic-bezier(.2,.8,.3,1) backwards}
+#apertura .micro{transform-origin:50px 82px;animation:entra .6s .25s cubic-bezier(.2,1.3,.4,1) backwards}
+#apertura p{animation:nome .55s .6s cubic-bezier(.2,.8,.3,1) backwards}
+@keyframes accende{from{transform:scale(0);opacity:0}}
+@keyframes entra{from{transform:translateY(-26px) scale(.86);opacity:0}}
+@keyframes nome{from{clip-path:inset(-10% 100% -20% 0)}to{clip-path:inset(-10% -2% -20% 0)}}
+
 /* ── testa ── */
 #testa{display:grid;grid-template-columns:minmax(210px,1fr) auto minmax(210px,1fr) auto;align-items:center;gap:12px;padding-left:20px}
 #sx{display:flex;align-items:center;gap:14px;min-width:0}

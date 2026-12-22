@@ -5,7 +5,7 @@
 ---
 
 > [!NOTE]
-> **Version 0.5.0, being tested.** The first Release with the installer will follow testing on a real PC.
+> **Version 0.5.1, being tested.** The first Release with the installer will follow testing on a real PC.
 
 Pick a song, the program removes the singer, you sing with headphones on. When you stop the tape your voice is already tuned, cleaned and mixed with the backing track. Everything runs on your computer. The interface is in Italian.
 

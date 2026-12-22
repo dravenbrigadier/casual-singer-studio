@@ -1,5 +1,9 @@
 # Novità
 
+## 0.5.1 (22 dicembre 2026)
+
+- All'avvio compaiono il logo e il nome del programma. Un clic o un tasto salta l'apertura.
+
 ## 0.5.0 (22 dicembre 2026)
 
 - **Grafica nuova, «Palco»**, su tutte le pagine: testo grande al centro, note e voce sotto, comandi essenziali.
