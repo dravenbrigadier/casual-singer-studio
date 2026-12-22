@@ -1,5 +1,5 @@
 //! Le canzoni su disco: una cartella ciascuna, con audio e `brano.json`.
-use super::{codec, dsp::Stereo, fx::Mix, lyrics::Line, melody::Key, melody::Note, score::Score, tune::Choir, tune::Tune, Ctx, Res};
+use super::{codec, dsp::Stereo, fx::Mix, lyrics::Line, midi, melody::Key, melody::Note, score::Score, tune::Choir, tune::Tune, Ctx, Res};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,9 @@ pub struct Song {
     /// C'è la voce originale (falso per le basi già pronte)
     pub guide: bool,
     pub transpose: i32,
+    /// Scelte per le canzoni MIDI (assente per le altre)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi: Option<midi::Opts>,
     pub lang: String,
     pub lyrics: Vec<Line>,
     pub takes: Vec<Take>,
@@ -118,7 +121,7 @@ impl Library {
         for sub in ["riprese", "."] {
             for e in std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n == "brano.json" || n == "melodia.json" || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
+                if n == "brano.json" || n == "melodia.json" || n == "brano.mid" || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
                     std::fs::remove_file(e.path()).ctx("La canzone non si elimina")?;
                 }
             }

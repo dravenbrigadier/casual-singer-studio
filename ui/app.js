@@ -24,7 +24,7 @@ const FD=[[0,'Base','base_db'],[1,'Originale',null],[2,'La mia voce','voice_db']
 const D2Y=d=>d<=-40?1:d>=-10?(6-d)/16*.62:.62+(-10-d)/30*.38,Y2D=y=>y>=.985?-60:y<=.62?6-y/.62*16:-10-(y-.62)/.38*30;
 function faders(){
   const m=song()?.mix;
-  $('#fader').innerHTML=FD.map(([i,n,k])=>{const d=k?m?.[k]??0:S.orig??-60,no=!S.v||(i===1&&!song().guide)||(i===2&&!S.v.voice)||(i===3&&!song().choirs.some(c=>c.on));return `<div class="fd ${no?'no':''}" data-f="${i}"><output>${d<=-40?'muto':(d>0?'+':'')+d.toFixed(1).replace('.',',')}</output><div class="corsia" tabindex="${no?-1:0}" role="slider" aria-label="Volume ${n}" aria-valuemin="-40" aria-valuemax="6" aria-valuenow="${Math.max(-40,d).toFixed(1)}"><div class="cap" style="top:${6+106*D2Y(d)}px"></div></div><div class="et">${n}</div></div>`}).join('');
+  $('#fader').innerHTML=FD.map(([i,n,k])=>{const d=k?m?.[k]??0:S.orig??-60,no=!S.v||(i===1&&!song().guide)||(i===2&&!S.v.voice)||(i===3&&!song().choirs.some(c=>c.on));return `<div class="fd ${no?'no':''}" data-f="${i}"><output>${d<=-40?'muto':(d>0?'+':'')+d.toFixed(1).replace('.',',')}</output><div class="corsia" tabindex="${no?-1:0}" role="slider" aria-label="Volume ${n}" aria-valuemin="-40" aria-valuemax="6" aria-valuenow="${Math.max(-40,d).toFixed(1)}"><div class="cap" style="top:${6+106*D2Y(d)}px"></div></div><div class="et">${i===1&&song()?.midi?'Melodia':n}</div></div>`}).join('');
 }
 $('#fader').addEventListener('pointerdown',e=>{
   const c=e.target.closest('.corsia'),f=c?.closest('.fd');if(!f||f.classList.contains('no'))return;c.setPointerCapture(e.pointerId);
@@ -53,8 +53,9 @@ async function finito(j){
   S.job=null;$('#barra').hidden=true;const d=j.data||{};
   if(!j.ok){S.dopo=null;if(!j.stopped)errore(j.error);else if(j.kind!=='lavora')avviso('Annullato.');if(S.v)await ricarica();return}
   switch(j.kind){
-    case'importa':S.songs=await call('songs');await apri(d.id);avviso(d.note?'Canzone pronta, ma senza testo: '+d.note:'Canzone pronta. Premi il tasto rosso e canta.',d.note?'':'bene');return;
+    case'importa':S.songs=await call('songs');await apri(d.id);avviso(d.note?'Canzone pronta. '+d.note:'Canzone pronta. Premi il tasto rosso e canta.',d.note?'':'bene');return;
     case'modelli':S.models=d;disegna();if(S.dopo){const f=S.dopo;S.dopo=null;f()}else avviso('Modelli pronti.','bene');return;
+    case'link':S.link=d.ready;if(S.page==='modelli')disegna();if(S.dopo)S.dopo();else avviso('Componente per i link pronto.','bene');return;
     case'officina':S.voice=d;disegna();avviso('Il componente della voce è pronto.','bene');return;
     case'addestra':S.voice=d;disegna();avviso('Il modello della tua voce è pronto. Premi Usa per provarlo.','bene',0);return;
     case'campioni':S.voice=d;S.finestra?.();return;
@@ -89,7 +90,7 @@ async function rec(){
 function tasti(){$('#b-play').classList.toggle('giu',S.play&&!S.rec);$('#b-rec').classList.toggle('giu',S.rec);$('#b-play').setAttribute('aria-label',S.play?'Ferma':'Ascolta');$('#b-rec').setAttribute('aria-label',S.rec?'Ferma la registrazione':'Registra')}
 
 const AZ={
-  nuova:()=>nuova(),play,rec,inizio:()=>!S.rec&&cerca(0),
+  nuova:()=>nuova(),link:()=>daLink(),midi:()=>opzioniMidi(),'link-metti':()=>prova(()=>call('link_install')),'link-via':()=>prova(async()=>{S.link=(await call('link_uninstall')).ready;disegna()}),play,rec,inizio:()=>!S.rec&&cerca(0),
   annulla:()=>{S.dopo=null;call('cancel')},
   trascrivi:()=>has('testo')?prova(()=>call('lyrics_auto',{})):(S.dopo=()=>prova(()=>call('lyrics_auto',{})),serveModello('testo')),
   testo:()=>testo(),meglio:()=>prova(()=>call('comp')),
@@ -112,7 +113,7 @@ async function esporta(what){
 }
 async function testo(){
   const s=song(),righe=()=>song().lyrics.map((l,i)=>`<div data-i="${i}"><button type="button" class="t" title="Ascolta da qui">${mmss(l.start)}</button><input type="text" value="${esc(l.words.map(w=>w.text).join(' '))}" aria-label="Riga ${i+1}"><button type="button" class="link" data-ora title="La riga comincia nel punto che stai ascoltando">Qui</button></div>`).join('')||'<p class="nota">Nessuna riga.</p>';
-  await finestra(`<h2>Testo della canzone</h2><div class="riga">${s.guide?'<button type="button" class="tasto carta" data-x="auto">Trascrivi con l\'IA</button>':''}<button type="button" class="tasto carta" data-x="incolla">Incolla un testo</button><button type="button" class="tasto carta" data-x="in">Importa LRC</button>${s.lyrics.length?'<button type="button" class="tasto carta" data-x="out">Salva come LRC</button>':''}</div><p class="nota">Correggi le parole direttamente. Una riga svuotata si elimina. «Qui» la fa cominciare nel punto che stai ascoltando.</p><div class="testi">${righe()}</div>`,{ok:'',no:'Chiudi',largo:true,dopo:d=>{
+  await finestra(`<h2>Testo della canzone</h2><div class="riga">${s.guide&&!s.midi?'<button type="button" class="tasto carta" data-x="auto">Trascrivi con l\'IA</button>':''}<button type="button" class="tasto carta" data-x="incolla">Incolla un testo</button><button type="button" class="tasto carta" data-x="in">Importa LRC</button>${s.lyrics.length?'<button type="button" class="tasto carta" data-x="out">Salva come LRC</button>':''}</div><p class="nota">Correggi le parole direttamente. Una riga svuotata si elimina. «Qui» la fa cominciare nel punto che stai ascoltando.</p><div class="testi">${righe()}</div>`,{ok:'',no:'Chiudi',largo:true,dopo:d=>{
     const l=$('.testi',d),rifai=v=>{S.v=v;l.innerHTML=righe()};
     l.onchange=e=>{const i=+e.target.closest('[data-i]').dataset.i;prova(async()=>rifai(await call('lyrics_line',{i,text:e.target.value})))};
     l.onclick=e=>{const r=e.target.closest('[data-i]');if(!r)return;const i=+r.dataset.i;if(e.target.className==='t'){cerca(song().lyrics[i].start-.2);if(!S.play)play()}if('ora'in e.target.dataset)prova(async()=>rifai(await call('lyrics_line',{i,start:S.pos})))};
@@ -185,7 +186,7 @@ if(T){
 (async()=>{
   await Api.listen(evento);
   const i=await call('init').catch(e=>{errore(e);return null});
-  if(i){Object.assign(S,{version:i.version,songs:i.songs,set:i.settings,models:i.models,voice:i.voice,choirs:i.choirs});if(i.open){S.v=i.open}}
+  if(i){Object.assign(S,{version:i.version,songs:i.songs,set:i.settings,models:i.models,voice:i.voice,link:i.link,choirs:i.choirs});if(i.open){S.v=i.open}}
   await Promise.all(['400','600','800'].map(w=>document.fonts.load(w+' 14px Targa'))).catch(()=>{});disegna();faders();tasti();requestAnimationFrame(giro);
   if(i?.updated)avviso(`Aggiornato alla versione ${i.version}.`,'bene');
   if(i?.engine.error)errore(i.engine.error);

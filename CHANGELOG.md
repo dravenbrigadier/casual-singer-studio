@@ -1,5 +1,10 @@
 # Novità
 
+## 0.2.0 (22 dicembre 2026)
+
+- **Karaoke MIDI**: file `.mid`, `.kar` e `.rmi`. Il testo arriva dal file, sillaba per sillaba. La melodia si riconosce da sola, o si sceglie, e diventa la guida per punteggio e intonazione. Velocità dal 50 al 150%; il cambio di tonalità risuona il MIDI, senza perdere qualità.
+- **Canzoni da un link**: YouTube e altri siti, o l'indirizzo diretto di un file, con un componente facoltativo (yt-dlp).
+
 ## 0.1.0 (22 dicembre 2026)
 
 Prima versione.

@@ -5,9 +5,9 @@ use super::{
     denoise,
     dsp::{peaks, undb, Stereo},
     fx::{self, Mix},
-    lyrics::{self, Whisper},
+    link,     lyrics::{self, Whisper},
     melody::{self, Key, Note},
-    models, onnx, part,
+    midi, models, onnx, part,
     pitch::{self, Curve},
     project::{self, Library, Song, Take, Timbre},
     score,
@@ -80,6 +80,13 @@ struct Open {
     work: Work,
 }
 
+impl Open {
+    /// La voce del cantante originale; nei MIDI non c'è, la melodia è suonata da uno strumento.
+    fn sung(&self) -> Option<&Stereo> {
+        self.guide.as_deref().filter(|_| self.song.midi.is_none())
+    }
+}
+
 pub struct Studio {
     ui: Arc<dyn Ui>,
     conf: PathBuf,
@@ -89,6 +96,7 @@ pub struct Studio {
     lib: Mutex<PathBuf>,
     pub audio: Audio,
     voice: voice::Voice,
+    link: link::Link,
     open: Mutex<Option<Open>>,
     busy: AtomicBool,
     stop: AtomicBool,
@@ -146,6 +154,7 @@ impl Studio {
             models: local.join("modelli"),
             update_dir: local.join("aggiornamento"),
             voice: voice::Voice { dir: local.join("voce") },
+            link: link::Link { dir: local.join("link") },
             conf,
             set: Mutex::new(set),
             lib: Mutex::new(lib),
@@ -209,9 +218,110 @@ impl Studio {
 
     // ───────────────────────────── canzoni ─────────────────────────────
 
-    fn import(&self, path: &Path, a: &Value, p: Prog) -> Res<Value> {
+    fn import(&self, path: &str, a: &Value, p: Prog) -> Res<Value> {
+        if path.starts_with("https://") || path.starts_with("http://") {
+            let (f, t, r) = self.link.fetch(path, &part(p, 0., 0.2))?;
+            let out = self.import_file(&f, Some(Tags { title: t, artist: r }), a, &part(p, 0.2, 1.));
+            self.link.done();
+            return out;
+        }
+        let f = Path::new(path);
+        if midi::is_midi(f) { self.import_midi(f, a, p) } else { self.import_file(f, None, a, p) }
+    }
+    fn import_midi(&self, path: &Path, a: &Value, p: Prog) -> Res<Value> {
+        p(0., "Leggo il MIDI")?;
+        let data = std::fs::read(path).ctx("Il file non si apre")?;
+        let m = midi::parse(&data)?;
+        if m.dur > 1200. {
+            return Err("Il file dura più di 20 minuti: serve una singola canzone.".into());
+        }
+        let o: midi::Opts = opt(a, "midi").unwrap_or(midi::Opts { melody: m.guess, ..Default::default() });
+        let (base, guide, curve) = m.render(&o, 0, &part(p, 0.02, 0.85))?;
+        let name = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
+        let (mut title, mut artist) = (m.title.clone(), m.artist.clone());
+        // Nei .kar il secondo titolo è spesso un indirizzo o la firma di chi ha scritto il file
+        if artist.contains("www") || artist.contains('@') || artist.to_lowercase().contains("sequenc") {
+            artist.clear();
+        }
+        if title.is_empty() {
+            match name.split_once(" - ") {
+                Some((b, t)) => (artist, title) = (b.trim().into(), t.trim().into()),
+                None => title = name.trim().into(),
+            }
+        }
+        let sp = o.speed.clamp(0.4, 2.);
+        let mut lyrics = m.lyrics.clone();
+        midi::stretch(&mut lyrics, 1. / sp as f64);
+        p(0.88, "Cerco la tonalità")?;
+        let key = Key { cents: 0., ..melody::key(&base.mono(), guide.is_some().then_some(&curve)) };
+        let note = if lyrics.is_empty() { "Nel file MIDI non c'è il testo: puoi incollarlo tu." } else { "" };
+        let song = Song { title, artist, when: project::now(), dur: base.len() as f64 / SR as f64, key, bpm: (m.bpm * sp * 10.).round() / 10., guide: guide.is_some(), midi: Some(o), lyrics, choirs: tune::choirs(), timbre: Timbre { model: String::new(), amount: 0.7 }, ..Default::default() };
+        p(0.93, "Salvo la canzone")?;
+        let id = self.store(song, &base, guide.as_ref(), &curve, Some(&data))?;
+        Ok(json!({ "id": id, "note": note }))
+    }
+    /// Scrive una canzone nuova; se qualcosa va storto non lascia resti.
+    fn store(&self, mut song: Song, base: &Stereo, guide: Option<&Stereo>, curve: &Curve, midi: Option<&[u8]>) -> Res<String> {
+        let lib = self.lib();
+        let (id, dir) = lib.create(&song.title, &song.artist)?;
+        song.id = id.clone();
+        let r = self.put_tracks(&dir, base, guide, curve).and_then(|_| match midi {
+            Some(b) => codec::write_atomic(&dir.join("brano.mid"), |w| std::io::Write::write_all(w, b)),
+            None => Ok(()),
+        });
+        if let Err(e) = r.and_then(|_| lib.save(&song)) {
+            let _ = lib.save(&song);
+            let _ = lib.delete(&id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+    fn put_tracks(&self, dir: &Path, base: &Stereo, guide: Option<&Stereo>, curve: &Curve) -> Res<()> {
+        codec::keep(&dir.join("base.flac"), base)?;
+        if let Some(g) = guide {
+            codec::keep(&dir.join("guida.flac"), g)?;
+            let j = serde_json::to_vec(&round(curve)).ctx("Melodia")?;
+            codec::write_atomic(&dir.join("melodia.json"), |w| std::io::Write::write_all(w, &j))?;
+        }
+        Ok(())
+    }
+    /// Cambia melodia o velocità di una canzone MIDI.
+    fn remidi(&self, o: midi::Opts, p: Prog) -> Res<Value> {
+        self.audio.pause();
+        let old = self.snapshot()?;
+        let was = old.song.midi.clone().ok_or("Questa canzone non è un MIDI.")?;
+        if was.speed != o.speed && !old.song.takes.is_empty() {
+            return Err("La velocità si cambia prima di registrare: le riprese fatte andrebbero fuori tempo.".into());
+        }
+        let dir = self.lib().dir(&old.song.id)?;
+        let m = midi::parse(&std::fs::read(dir.join("brano.mid")).ctx("Manca il file MIDI della canzone")?)?;
+        let (base, guide, curve) = m.render(&o, 0, &part(p, 0., 0.7))?;
+        p(0.75, "Salvo la canzone")?;
+        // Le versioni in altre tonalità vanno rifatte
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if (n.starts_with("base ") || n.starts_with("guida ")) && n.ends_with(".flac") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        self.put_tracks(&dir, &base, guide.as_ref(), &curve)?;
+        let mut s = old.song.clone();
+        midi::stretch(&mut s.lyrics, (was.speed / o.speed) as f64);
+        s.bpm = (s.bpm * o.speed / was.speed * 10.).round() / 10.;
+        s.guide = guide.is_some();
+        s.dur = base.len() as f64 / SR as f64;
+        s.midi = Some(o);
+        self.lib().save(&s)?;
+        let id = s.id.clone();
+        self.open_song(&id)?;
+        if !s.takes.is_empty() { self.finish(false, &part(p, 0.8, 1.))?; }
+        Ok(json!({}))
+    }
+
+    fn import_file(&self, path: &Path, known: Option<Tags>, a: &Value, p: Prog) -> Res<Value> {
         p(0., "Leggo la canzone")?;
         let (x, tags) = codec::decode(path)?;
+        let tags = known.unwrap_or(tags);
         if x.len() > SR * 60 * 20 {
             return Err("Il file dura più di 20 minuti: serve una singola canzone.".into());
         }
@@ -274,23 +384,7 @@ impl Studio {
             }
         }
         p(0.95, "Salvo la canzone")?;
-        let lib = self.lib();
-        let (id, dir) = lib.create(&song.title, &song.artist)?;
-        song.id = id.clone();
-        let r = (|| {
-            codec::keep(&dir.join("base.flac"), &base)?;
-            if let Some(g) = &guide {
-                codec::keep(&dir.join("guida.flac"), g)?;
-                let j = serde_json::to_vec(&round(&curve)).ctx("Melodia")?;
-                codec::write_atomic(&dir.join("melodia.json"), |w| std::io::Write::write_all(w, &j))?;
-            }
-            lib.save(&song)
-        })();
-        if let Err(e) = r {
-            let _ = lib.save(&song);
-            let _ = lib.delete(&id);
-            return Err(e);
-        }
+        let id = self.store(song, &base, guide.as_ref(), &curve, None)?;
         Ok(json!({ "id": id, "note": note }))
     }
 
@@ -304,6 +398,16 @@ impl Studio {
             let f = d.join(format!("{n} {:+}.flac", s.transpose));
             if f.is_file() {
                 return project::read(&f);
+            }
+            if let Some(o) = &s.midi {
+                // Un MIDI si suona direttamente nella nuova tonalità, senza perdere qualità
+                let (b, g, _) = midi::parse(&std::fs::read(d.join("brano.mid")).ctx("Manca il file MIDI della canzone")?)?.render(o, s.transpose, &|_, _| Ok(()))?;
+                let g = g.unwrap_or_default();
+                codec::keep(&d.join(format!("base {:+}.flac", s.transpose)), &b)?;
+                if s.guide {
+                    codec::keep(&d.join(format!("guida {:+}.flac", s.transpose)), &g)?;
+                }
+                return Ok(if n == "base" { b } else { g });
             }
             let y = transpose(&project::read(&d.join(format!("{n}.flac")))?, s.transpose);
             codec::keep(&f, &y)?;
@@ -425,7 +529,7 @@ impl Studio {
         }
         let mix = auto.then(|| {
             let old = o.song.mix.clone();
-            let g = o.guide.as_ref().map(|g| g.mono());
+            let g = o.sung().map(|g| g.mono());
             // Restano le scelte di gusto: fader, ambiente e volume finale
             Mix { voice_db: old.voice_db, base_db: old.base_db, choir_db: old.choir_db, reverb: old.reverb, space: old.space, echo: old.echo, warm: old.warm, loud: old.loud, ..fx::auto(&x, g.as_deref()) }
         });
@@ -537,9 +641,9 @@ impl Studio {
             }
         }
         p(0.93, "Rifinisco il suono")?;
-        let gm = o.guide.as_ref().map(|g| g.mono());
+        let gm = o.sung().map(|g| g.mono());
         let mut v = fx::voice(&w.tuned.1, m, gm.as_deref(), s.bpm);
-        let g = fx::voice_gain(&o.base, o.guide.as_deref(), &v);
+        let g = fx::voice_gain(&o.base, o.sung(), &v);
         v.gain(g);
         p(0.97, "Rifinisco il suono")?;
         w.voice = Some(Arc::new(v));
@@ -608,7 +712,7 @@ impl Studio {
 
     fn transcribe(&self, lang: Option<String>, p: Prog) -> Res<Value> {
         let o = self.snapshot()?;
-        let g = o.guide.as_ref().ok_or("Questa è una base senza voce: il testo si può incollare o importare da un file LRC.")?.mono();
+        let g = o.sung().ok_or("Questa è una base senza voce: il testo si può incollare o importare da un file LRC.")?.mono();
         p(0., "Carico il modello del testo")?;
         let mut w = Whisper::load(&models::want(&self.models, "testo")?)?;
         let (l, t) = w.song(&g, &o.melody, lang.as_deref(), p)?;
@@ -664,13 +768,29 @@ impl Studio {
                     self.save_set(|s| s.last_version = now.into())?;
                 }
                 let new = !old.is_empty() && update::version(now) > update::version(&old);
-                Ok(json!({ "version": now, "updated": new, "songs": self.lib().list(), "settings": self.settings(), "models": self.model_list(), "voice": self.voice_info(), "choirs": tune::choirs(), "open": self.view().ok(), "engine": onnx::status() }))
+                Ok(json!({ "version": now, "updated": new, "songs": self.lib().list(), "settings": self.settings(), "models": self.model_list(), "voice": self.voice_info(), "link": self.link.ready(), "choirs": tune::choirs(), "open": self.view().ok(), "engine": onnx::status() }))
             }
             "songs" => Ok(json!(self.lib().list())),
             "import" => {
-                let p = PathBuf::from(s("path")?);
+                let p = s("path")?;
                 self.job("importa", move |me, g| me.import(&p, &a, g))
             }
+            "midi_info" => {
+                let m = midi::parse(&std::fs::read(s("path")?).ctx("Il file non si apre")?)?;
+                Ok(json!({ "voices": m.voices, "guess": m.guess, "lyrics": m.lyrics.len(), "dur": m.dur, "title": m.title }))
+            }
+            "midi_now" => {
+                let o = self.snapshot()?;
+                let m = midi::parse(&std::fs::read(self.lib().dir(&o.song.id)?.join("brano.mid")).ctx("Manca il file MIDI della canzone")?)?;
+                Ok(json!({ "voices": m.voices, "guess": m.guess, "opts": o.song.midi }))
+            }
+            "midi_set" => {
+                let o: midi::Opts = arg(&a, "midi")?;
+                self.job("midi", move |me, p| me.remidi(o, p))
+            }
+            "link" => Ok(json!({ "ready": self.link.ready() })),
+            "link_install" => self.job("link", |me, p| me.link.install(p).map(|_| json!({ "ready": true }))),
+            "link_uninstall" => self.link.uninstall().map(|_| json!({ "ready": false })),
             "open" => self.open_song(&s("id")?),
             "view" => self.view(),
             "close" => {

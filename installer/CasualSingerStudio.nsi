@@ -1,5 +1,5 @@
 ; Casual Singer Studio: installer per l'utente corrente, senza permessi di amministratore.
-; Uso: makensis -DVERSIONE=0.1.0 -DDA=cartella-con-CasualSingerStudio.exe installer/CasualSingerStudio.nsi
+; Uso: makensis -DVERSIONE=0.2.0 -DDA=cartella-con-CasualSingerStudio.exe installer/CasualSingerStudio.nsi
 ; Con /S /AGGIORNA (usato dal programma) aspetta la chiusura, sostituisce i file e riapre.
 Unicode true
 SetCompressor /SOLID lzma
@@ -105,6 +105,8 @@ Section "${NOME}" SecBase
   ; Motore IA: ONNX Runtime con DirectML (Microsoft)
   File "${DA}/onnxruntime.dll"
   File "${DA}/DirectML.dll"
+  ; Suoni per i MIDI: GeneralUser GS di S. Christian Collins
+  File "${DA}/suoni.sf2"
   File "${DA}/msvcp140.dll"
   File "${DA}/msvcp140_1.dll"
   File "${DA}/vcruntime140.dll"
@@ -184,6 +186,7 @@ Section "-un.File"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\onnxruntime.dll"
   Delete "$INSTDIR\DirectML.dll"
+  Delete "$INSTDIR\suoni.sf2"
   Delete "$INSTDIR\msvcp140.dll"
   Delete "$INSTDIR\msvcp140_1.dll"
   Delete "$INSTDIR\vcruntime140.dll"

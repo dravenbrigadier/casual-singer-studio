@@ -9,7 +9,8 @@ const P={};
 P.canzoni={
   html(){
     return `<div class="pagina scorre"><div class="scaffale">
-    <button class="scatola nuova" data-act="nuova"><span style="color:inherit">Nuova canzone</span><small>Scegli un file, o trascinalo qui</small></button>
+    <button class="scatola nuova" data-act="nuova"><span style="color:inherit">Nuova canzone</span><small>Scegli un file audio o MIDI, o trascinalo qui</small></button>
+    <button class="scatola nuova" data-act="link"><span style="color:inherit">Da un link</span><small>YouTube e altri siti, o l'indirizzo di un file</small></button>
     ${S.songs.map(s=>{const t=s.takes.filter(t=>t.score).sort((a,b)=>b.score.total-a.score.total)[0];return `<div class="scatola" role="button" tabindex="0" data-song="${esc(s.id)}" style="--col:${colore(s.id)}">
       <b>${esc(s.title)}</b><span>${esc(s.artist||(s.guide?'':'Base già pronta'))}</span>
       <div class="fondo"><span>${mmss(s.dur)}, ${s.takes.length===1?'1 ripresa':s.takes.length+' riprese'}</span>${t?`<span class="punti" title="Il punteggio migliore">${t.score.total}</span>`:''}</div>
@@ -34,26 +35,54 @@ async function elimina(s){
   if(!await chiedi(`Eliminare «${s.title}»?`,`Si cancellano la base e ${s.takes.length===1?'la ripresa registrata':`le ${s.takes.length} riprese registrate`}. Il file originale della canzone e i brani già esportati restano. Non si può annullare.`,'Elimina',true))return;
   prova(async()=>{const o=song()?.id===s.id;S.songs=await call('delete',{id:s.id});if(o)S.v=null;disegna();faders()});
 }
-async function nuova(path){
-  path=path||await Api.open('Scegli una canzone o una base','Audio',['mp3','m4a','aac','flac','wav','ogg','aif','aiff','mp4','mka']);
-  if(!path)return;
-  const base=has('base')&&has('voce');
-  const f=String(path).split(/[\\/]/).pop();
-  const r=await finestra(`<h2>${esc(f)}</h2><div class="opz">
+const MIDI=['mid','midi','kar','rmi'];
+const SCELTE=()=>`<div class="opz">
     <label><input type="radio" name="mode" value="canzone" checked><b>Canzone con la voce</b><small>L'IA toglie il cantante e ne ricava la melodia: serve per il punteggio e per intonarti sull'originale.</small></label>
     <label><input type="radio" name="mode" value="base"><b>Base già pronta</b><small>Non c'è voce da togliere. L'intonazione segue la tonalità del brano.</small></label></div>
     <div data-c style="display:grid;gap:11px">
     <label class="leva"><input type="checkbox" name="high" checked><span>Qualità alta <span class="nota">(due reti invece di una, tempo doppio)</span></span></label>
     <label class="leva"><input type="checkbox" name="choirs"><span>Conserva i cori nella base</span></label>
     <label class="leva"><input type="checkbox" name="lyrics" ${has('testo')?'checked':''}><span>Trascrivi il testo a tempo</span></label></div>
-    <p class="nota" data-s></p>`,{ok:'Prepara la canzone',dopo:d=>{
-      const upd=()=>{const f=$('form',d),b=f.mode.value==='base';$('[data-c]',d).hidden=b;const n=serve(f);$('[data-s]',d).textContent=n.length?`Prima scarico ${n.length===1?'un modello IA':n.length+' modelli IA'}: ${mb(n.reduce((a,m)=>a+m.size,0))}, una volta sola.`:''};
-      $('form',d).oninput=upd;upd()}});
-  if(!r)return;
-  const opts={path,mode:r.mode,high:!!r.high,choirs:!!r.choirs,lyrics:!!r.lyrics};
-  const ids=serveId(opts).filter(i=>!has(i));
-  S.dopo=()=>prova(()=>call('import',opts));
-  if(ids.length)prova(()=>call('model_get',{ids}));else{const d=S.dopo;S.dopo=null;d()}
+    <p class="nota" data-s></p>`;
+const legaScelte=(d,link)=>{const f=$('form',d),upd=()=>{$('[data-c]',d).hidden=f.mode.value==='base';const n=serve(f),t=[];
+  if(link&&!S.link)t.push('il componente per i link, circa 60 MB');if(n.length)t.push(`${n.length===1?'un modello IA':n.length+' modelli IA'}, ${mb(n.reduce((a,m)=>a+m.size,0))}`);
+  $('[data-s]',d).textContent=t.length?`Prima scarico ${t.join(' e ')}. Succede una volta sola.`:''};f.oninput=upd;upd()};
+/** Scarica ciò che manca, un pezzo alla volta, poi importa. */
+function importa(r,path,link){
+  const o={path,mode:r.mode,high:!!r.high,choirs:!!r.choirs,lyrics:!!r.lyrics},ids=serveId(o).filter(i=>!has(i)),passi=[];
+  if(link&&!S.link)passi.push(()=>call('link_install'));if(ids.length)passi.push(()=>call('model_get',{ids}));passi.push(()=>call('import',o));
+  const avanti=()=>{const f=passi.shift();S.dopo=passi.length?avanti:null;prova(f)};avanti();
+}
+async function nuova(path){
+  path=path||await Api.open('Scegli una canzone, una base o un MIDI','Audio e MIDI',['mp3','m4a','aac','flac','wav','ogg','aif','aiff','mp4','mka',...MIDI]);
+  if(!path)return;
+  const f=String(path).split(/[\\/]/).pop();
+  if(MIDI.includes(f.split('.').pop().toLowerCase()))return nuovaMidi(path,f);
+  const r=await finestra(`<h2>${esc(f)}</h2>${SCELTE()}`,{ok:'Prepara la canzone',dopo:d=>legaScelte(d)});
+  if(r)importa(r,path);
+}
+async function daLink(){
+  const r=await finestra(`<h2>Canzone da un link</h2><label class="c">Indirizzo<input type="url" name="url" required pattern="https?://.+" placeholder="https://" autocomplete="off" spellcheck="false"></label>${SCELTE()}
+    <p class="nota">Scarica solo ciò che hai il diritto di usare. YouTube, per esempio, non permette di scaricare i contenuti senza autorizzazione.</p>`,{ok:'Prepara la canzone',dopo:d=>legaScelte(d,true)});
+  if(r)importa(r,r.url.trim(),true);
+}
+/** Scelte di un MIDI: quale parte è la melodia, se tenerla nella base, a che velocità suonarlo. */
+const campiMidi=(i,o,fermo)=>`<label class="c">Melodia da cantare<select name="melody"><option value="">Nessuna: solo la base</option>${i.voices.map(v=>`<option value="${v.track},${v.ch}" ${o.melody&&o.melody.track===v.track&&o.melody.ch===v.ch?'selected':''}>${esc(v.name)}, ${v.notes} note</option>`).join('')}</select></label>
+  <p class="nota">${i.guess?'È quella che segue meglio le parole. Se non è giusta scegline un\'altra.':'Non ho riconosciuto con sicurezza la melodia: se la conosci, sceglila tu. Serve per il punteggio e per intonarti.'}</p>
+  <label class="leva"><input type="checkbox" name="keep" ${o.keep?'checked':''}><span>Lascia la melodia anche nella base</span></label>
+  <label class="c">Velocità <span style="display:flex;gap:12px;align-items:center"><input type="range" name="speed" min="50" max="150" value="${Math.round(o.speed*100)}" ${fermo?'disabled':''} style="flex:1"><output data-v>${Math.round(o.speed*100)}%</output></span></label>${fermo?'<p class="nota">La velocità si cambia prima di registrare: le riprese fatte andrebbero fuori tempo.</p>':''}`;
+const legaMidi=d=>{const v=$('[name=speed]',d);v.oninput=()=>$('[data-v]',d).textContent=v.value+'%'};
+const datiMidi=(r,old)=>{const[t,c]=(r.melody||'').split(',');return{melody:r.melody?{track:+t,ch:+c}:null,keep:!!r.keep,speed:r.speed?+r.speed/100:old.speed}};
+async function nuovaMidi(path,f){
+  const i=await prova(()=>call('midi_info',{path}));if(!i)return;
+  const o={melody:i.guess,keep:false,speed:1};
+  const r=await finestra(`<h2>${esc(i.title||f)}</h2><p>${mmss(i.dur)}, ${i.lyrics?`${i.lyrics} righe di testo`:'senza testo'}</p>${campiMidi(i,o)}`,{ok:'Prepara la canzone',dopo:legaMidi});
+  if(r)prova(()=>call('import',{path,midi:datiMidi(r,o)}));
+}
+async function opzioniMidi(){
+  const i=await prova(()=>call('midi_now'));if(!i)return;
+  const r=await finestra(`<h2>Melodia e velocità</h2>${campiMidi(i,i.opts,song().takes.length>0)}`,{ok:'Applica',dopo:legaMidi});
+  if(r)prova(()=>call('midi_set',{midi:datiMidi(r,i.opts)}));
 }
 const serveId=o=>o.mode==='base'?[]:[...(o.choirs?['cori']:['base',...(o.high?['voce']:[])]),...(o.lyrics?['testo']:[])];
 const serve=f=>{const ids=serveId({mode:f.mode.value,high:f.high.checked,choirs:f.choirs.checked,lyrics:f.lyrics.checked});return S.models.filter(m=>ids.includes(m.id)&&!m.here)};
@@ -65,15 +94,15 @@ P.registra={
     return `<div class="pagina due"><div class="colonna">
       <div class="foglio leggio"><div class="testata"><b>${esc(s.title)}</b><span class="nota">${esc(s.artist)}</span><button class="link spinta" data-act="testo">${l.length?'Modifica il testo':'Aggiungi il testo'}</button></div>
       ${l.length?`<div class="righe"><ol>${l.map((x,i)=>`<li data-l="${i}">${x.words.map(w=>`<span class="p">${esc(w.text)}</span>`).join(' ')}</li>`).join('')}</ol></div>`
-        :`<div class="vuoto"><h2>Il leggio è vuoto</h2><p>${s.guide?'L\'IA può scrivere le parole ascoltando la canzone, oppure puoi incollare il testo.':'Incolla il testo o importa un file LRC: comparirà qui a tempo.'}</p>${s.guide?'<button class="tasto carta" data-act="trascrivi">Trascrivi il testo</button>':''}</div>`}</div>
+        :`<div class="vuoto"><h2>Il leggio è vuoto</h2><p>${s.guide&&!s.midi?'L\'IA può scrivere le parole ascoltando la canzone, oppure puoi incollare il testo.':'Incolla il testo o importa un file LRC: comparirà qui a tempo.'}</p>${s.guide&&!s.midi?'<button class="tasto carta" data-act="trascrivi">Trascrivi il testo</button>':''}</div>`}</div>
       <div class="foglio registratore"><canvas aria-label="Melodia da seguire e la tua voce"></canvas></div></div>
       <div class="colonna scorre">
       ${P.voto()}
       <div class="pannello viti"><h3>Cuffia e microfono</h3><div class="elenco" style="gap:12px">
-        <label class="leva"><input type="checkbox" data-r="orig" ${S.orig>-40?'checked':''} ${s.guide?'':'disabled'}><span>Senti anche il cantante originale</span></label>
+        <label class="leva"><input type="checkbox" data-r="orig" ${S.orig>-40?'checked':''} ${s.guide?'':'disabled'}><span>${s.midi?'Senti anche la melodia':'Senti anche il cantante originale'}</span></label>
         <label class="leva"><input type="checkbox" data-r="mon" ${store.get('mon',false)?'checked':''}><span>Senti la tua voce mentre canti</span></label>
         <label class="leva"><input type="checkbox" data-r="count" ${S.set.s.count?'checked':''}><span>Quattro battiti prima di partire</span></label>
-        <div class="riga"><button class="tasto piccolo" data-act="misura">Misura il ritardo</button><span class="nota">${S.set.measured?`${String(S.set.delay).replace('.',',')} ms`:'da fare una volta'}</span></div></div></div>
+        <div class="riga"><button class="tasto piccolo" data-act="misura">Misura il ritardo</button><span class="nota">${S.set.measured?`${String(S.set.delay).replace('.',',')} ms`:'da fare una volta'}</span></div>${s.midi?'<div><button class="tasto piccolo" data-act="midi">Melodia e velocità</button></div>':''}</div></div>
       ${P.riprese()}</div></div>`;
   },
   lega(r){
@@ -261,9 +290,10 @@ P.mix={
 P.modelli={
   html(){
     const v=S.models.filter(m=>!m.here),tot=v.reduce((a,m)=>a+m.size,0);
-    return `<div class="pagina scorre" style="align-content:start;max-width:980px;margin:auto;width:100%"><div class="riga"><p style="max-width:66ch">Tutto gira su questo computer: le canzoni e la tua voce non escono da qui. I modelli si scaricano una volta sola.</p>${v.length>1?`<button class="tasto acceso spinta" data-act="modelli-tutti">Scarica tutti, ${mb(tot)}</button>`:''}</div>
+    return `<div class="pagina scorre" style="align-content:start;max-width:980px;margin:auto;width:100%"><div class="riga"><p style="max-width:66ch">L'IA gira su questo computer: le canzoni e la tua voce non escono da qui. I modelli si scaricano una volta sola.</p>${v.length>1?`<button class="tasto acceso spinta" data-act="modelli-tutti">Scarica tutti, ${mb(tot)}</button>`:''}</div>
     <div class="elenco">${S.models.map(m=>`<div class="pannello voce-ia"><h3 class="riga"><i class="spia ${m.here?'verde':'spenta'}"></i>${esc(m.name)}</h3><p class="nota">${esc(m.what)}. ${mb(m.size)}, ${esc(m.license)}.</p><div class="az">${m.here?`<button class="tasto piccolo" data-via="${m.id}">Elimina</button>`:`<button class="tasto" data-get="${m.id}">Scarica</button>`}</div></div>`).join('')}
-    <div class="pannello voce-ia"><h3 class="riga"><i class="spia verde"></i>Intonazione e pulizia della voce</h3><p class="nota">SwiftF0 riconosce le note, DeepFilterNet3 toglie i rumori. Sono già nel programma.</p></div></div></div>`;
+    <div class="pannello voce-ia"><h3 class="riga"><i class="spia verde"></i>Intonazione e pulizia della voce</h3><p class="nota">SwiftF0 riconosce le note, DeepFilterNet3 toglie i rumori. Sono già nel programma.</p></div>
+    <div class="pannello voce-ia"><h3 class="riga"><i class="spia ${S.link?'verde':'spenta'}"></i>Canzoni da un link</h3><p class="nota">yt-dlp e Deno, programmi liberi a parte: servono solo per aprire gli indirizzi web. Circa 60 MB da scaricare. Si aggiornano da soli quando un sito cambia.</p><div class="az">${S.link?'<button class="tasto piccolo" data-act="link-via">Elimina</button>':'<button class="tasto" data-act="link-metti">Scarica</button>'}</div></div></div></div>`;
   },
   lega(r){r.onclick=async e=>{const d=e.target.dataset;if(d.get)prova(()=>call('model_get',{ids:[d.get]}));if(d.via&&await chiedi('Eliminare il modello?','Libera spazio sul disco. Potrai scaricarlo di nuovo quando serve.','Elimina'))prova(async()=>{S.models=await call('model_remove',{id:d.via});disegna()})}}
 };

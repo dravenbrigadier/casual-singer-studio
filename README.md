@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.1.0-d0301f?style=for-the-badge&labelColor=3a2013" alt="Versione 0.1.0">
+  <img src="https://img.shields.io/badge/versione-0.2.0-d0301f?style=for-the-badge&labelColor=3a2013" alt="Versione 0.2.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-54635f?style=for-the-badge&labelColor=3a2013" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-54635f?style=for-the-badge&labelColor=3a2013&logo=rust&logoColor=white" alt="Rust e Tauri 2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-54635f?style=for-the-badge&labelColor=3a2013" alt="Licenza MIT"></a>
@@ -18,7 +18,7 @@
 ---
 
 > [!NOTE]
-> **Versione 0.1.0, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
+> **Versione 0.2.0, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
 
 Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando fermi il nastro la tua voce è già intonata, ripulita e mixata con la base. Tutto gira sul tuo computer: nessun account, nessun file inviato fuori.
 
@@ -50,6 +50,8 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 ### Canzone
 - Separazione con le reti MDX-Net di Ultimate Vocal Remover. In qualità alta ne lavorano due e il risultato è la media.
 - *Conserva i cori* toglie solo la voce principale.
+- **Karaoke MIDI** (`.mid`, `.kar`): testo e melodia già nel file, velocità regolabile, cambio di tonalità senza perdite.
+- **Da un link**, con un componente facoltativo basato su yt-dlp.
 - Tonalità, accordatura e battiti al minuto riconosciuti da soli.
 - Testo trascritto a tempo con Whisper large-v3 turbo, incollato e allineato, o importato da LRC.
 
@@ -75,7 +77,7 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 |---|---|
 | Sistema | Windows 10 o 11 a 64 bit, con WebView2 (già presente in Windows 11) |
 | Scheda video | facoltativa: con una DirectX 12 la separazione è molto più rapida |
-| Disco | 100 MB il programma, 820 MB tutti i modelli |
+| Disco | 130 MB il programma, 820 MB tutti i modelli |
 | Modello della voce | scheda NVIDIA, circa 9 GB liberi |
 | Cuffia | meglio col filo o USB: le Bluetooth hanno molto ritardo e un microfono povero |
 
@@ -94,11 +96,11 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 
 ## Diritti
 
-Il programma serve a cantare per conto proprio. I diritti delle canzoni restano dei loro autori: prima di pubblicare una cover controlla le regole della piattaforma. Addestra modelli solo con la tua voce, o con quella di chi ti ha dato il permesso.
+Il programma serve a cantare per conto proprio. I diritti delle canzoni restano dei loro autori. Da un link scarica solo ciò che hai il diritto di usare: YouTube, per esempio, non permette di scaricare i contenuti senza autorizzazione. Inoltre, prima di pubblicare una cover controlla le regole della piattaforma. Addestra modelli solo con la tua voce, o con quella di chi ti ha dato il permesso.
 
 ## Compilare
 
-Su Windows: Rust 1.92 o successivo, strumenti C++ e LLVM, poi `build.bat`. Accanto all'eseguibile servono `onnxruntime.dll` e `DirectML.dll` del pacchetto `onnxruntime-directml` 1.24.4.
+Su Windows: Rust 1.92 o successivo, strumenti C++ e LLVM, poi `build.bat`. Accanto all'eseguibile servono `onnxruntime.dll` e `DirectML.dll` del pacchetto `onnxruntime-directml` 1.24.4 e, per i MIDI, il banco GeneralUser GS con il nome `suoni.sf2`.
 
 Da Linux: `tools/windows.sh` compila per Windows, `installer/CasualSingerStudio.nsi` crea l'installer. `cargo run --no-default-features --example banco -- serve 8765 dati` apre l'interfaccia nel browser con il motore vero.
 

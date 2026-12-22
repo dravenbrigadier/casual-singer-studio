@@ -106,6 +106,16 @@ fn main() -> Res<()> {
             let y = tune::shift(&x, &c, &tune::shifts(&c, &n, &tune::Tune { amount: 1., steady: 0., vibrato: 1., speed: 40., ..Default::default() }), 1.);
             codec::write_wav(Path::new(&a[3]), &dsp::Stereo::from_mono(&y))?;
         }
+        "midi" => {
+            let t = std::time::Instant::now();
+            let m = midi::parse(&std::fs::read(&a[2]).unwrap())?;
+            println!("{} | {} | {:.1}s {} bpm | melodia {:?}", m.title, m.artist, m.dur, m.bpm, m.guess);
+            for v in &m.voices { println!("  {:?} {} {}", v.part, v.name, v.notes); }
+            for l in m.lyrics.iter().take(6) { println!("  {:.2} {}", l.start, l.text()); }
+            let (b, g, _) = m.render(&midi::Opts { melody: m.guess, ..Default::default() }, 0, p)?;
+            codec::export(Path::new(&a[3]), &b, &Default::default())?;
+            println!("resa in {:.1}s, {:.1} LUFS, guida {:?}", t.elapsed().as_secs_f32(), fx::loudness(&b), g.map(|g| fx::loudness(&g)));
+        }
         "delay" => {
             let c = |p: &str| pitch::detect(&codec::decode(Path::new(p))?.0.mono());
             let (x, y) = (c(&a[2])?, c(&a[3])?);

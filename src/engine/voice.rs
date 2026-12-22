@@ -23,13 +23,22 @@ pub struct Info {
     pub samples: Vec<String>,
 }
 
-fn hide(c: &mut Command) -> &mut Command {
+pub fn hide(c: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // niente finestra nera
     }
     c
+}
+
+/// Chiude un processo e tutti i suoi figli.
+pub fn kill(ch: &mut std::process::Child) {
+    if cfg!(windows) {
+        let _ = hide(Command::new("taskkill").args(["/T", "/F", "/PID", &ch.id().to_string()])).status();
+    }
+    let _ = ch.kill();
+    let _ = ch.wait();
 }
 
 impl Voice {
@@ -49,7 +58,6 @@ impl Voice {
     /// Esegue un comando e ne segue le righe. L'annullamento chiude anche i processi figli.
     fn run(&self, c: &mut Command, p: Prog, a: f32, b: f32, text: &str) -> Res<String> {
         let mut ch = hide(c).env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8").env("PYTHONUNBUFFERED", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ctx("Il componente della voce non parte")?;
-        let pid = ch.id();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let pipe = |r: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<String>| {
             std::thread::spawn(move || {
@@ -77,13 +85,6 @@ impl Voice {
         let mut log: Vec<String> = vec![];
         let (mut f, mut t) = (0f32, text.to_string());
         let mut said = None;
-        let stop = |ch: &mut std::process::Child| {
-            if cfg!(windows) {
-                let _ = hide(Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()])).status();
-            }
-            let _ = ch.kill();
-            let _ = ch.wait();
-        };
         loop {
             match rx.recv_timeout(std::time::Duration::from_millis(300)) {
                 Ok(l) => {
@@ -100,7 +101,7 @@ impl Voice {
                 Err(_) => break,
             }
             if let Err(e) = p(a + (b - a) * f, &t) {
-                stop(&mut ch);
+                kill(&mut ch);
                 return Err(e);
             }
         }
@@ -296,7 +297,7 @@ fn tighten(x: &[f32]) -> Vec<f32> {
 }
 
 /// Estrae uno zip; `name` decide il nome di ogni file, o lo salta.
-fn unzip(z: &Path, dst: &Path, name: impl Fn(&str) -> Option<String>) -> Res<()> {
+pub fn unzip(z: &Path, dst: &Path, name: impl Fn(&str) -> Option<String>) -> Res<()> {
     let e = "L'archivio non si estrae";
     let mut a = zip::ZipArchive::new(std::fs::File::open(z).ctx(e)?).ctx(e)?;
     for i in 0..a.len() {
