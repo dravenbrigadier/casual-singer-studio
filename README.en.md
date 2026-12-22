@@ -4,10 +4,9 @@
 
 ---
 
-> [!NOTE]
-> **Version 0.5.1, being tested.** The first Release with the installer will follow testing on a real PC.
+**[Download the latest version](https://github.com/dravenbrigadier/casual-singer-studio/releases/latest)** for Windows 10 and 11.
 
-Pick a song, the program removes the singer, you sing with headphones on. When you stop the tape your voice is already tuned, cleaned and mixed with the backing track. Everything runs on your computer. The interface is in Italian.
+Pick a song, the program removes the singer, you sing with headphones on. When you stop, your voice is already tuned, cleaned and mixed with the backing track. Everything runs on your computer. The interface is in Italian.
 
 <img src="docs/schermate/01-registra.jpg" alt="Recording page with timed lyrics" width="100%">
 

@@ -17,10 +17,7 @@
 
 ---
 
-> [!NOTE]
-> **Versione 0.5.1, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
-
-Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando ti fermi la tua voce è già intonata, ripulita e mixata con la base. Tutto gira sul tuo computer: nessun account, nessun file inviato fuori.
+Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando ti fermi, la tua voce è già intonata, ripulita e mixata con la base. Tutto gira sul tuo computer: nessun account, nessun file inviato fuori.
 
 <table>
 <tr>
