@@ -1,5 +1,12 @@
 # Novità
 
+## 0.4.0 (22 dicembre 2026)
+
+- **Voce in cuffia quasi in tempo reale**: il programma usa WASAPI a bassa latenza, o in modo esclusivo se la scheda non offre di meglio. Nessun driver da installare. Il ritardo si legge nella pagina Registra, il percorso si sceglie nelle Impostazioni.
+- **Riverbero in cuffia** mentre canti, con volume, quantità e ambiente. Non finisce nella registrazione.
+- Nuovo ambiente **Freeverb**, in cuffia e nel mix.
+- Cuffia e microfono non si riaprono più a ogni ascolto.
+
 ## 0.3.1 (22 dicembre 2026)
 
 - Corretto: "Elimina" non cancellava canzoni, riprese e voci. Lo stesso difetto bloccava "Incolla un testo".

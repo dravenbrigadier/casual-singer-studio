@@ -24,6 +24,7 @@ const call=Api.call;
 const S={page:'canzoni',v:null,songs:[],models:[],voice:{list:[]},set:null,pos:0,at:0,play:false,rec:false,job:null,live:[],sporco:4,lv:[0,0,0],choirs:[]};
 const store={get:(k,d)=>{try{return JSON.parse(localStorage.getItem('css.'+k))??d}catch{return d}},set:(k,v)=>{try{localStorage.setItem('css.'+k,JSON.stringify(v))}catch{}}};
 const NOTE=['Do','Do♯','Re','Mi♭','Mi','Fa','Fa♯','Sol','La♭','La','Si♭','Si'];
+const AMBIENTI=[['stanza','Stanza'],['piastra','Piastra'],['sala','Sala'],['freeverb','Freeverb']];
 const nome=m=>NOTE[((Math.round(m)%12)+12)%12]+(Math.floor(Math.round(m)/12)-2);
 const mmss=t=>{t=Math.max(0,t||0);return Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')};
 const has=id=>S.models.some(m=>m.id===id&&m.here);

@@ -3,7 +3,7 @@
 //! La sincronia non si affida alla fortuna: per ogni blocco si conosce l'istante in cui la base si
 //! sente in cuffia e quello in cui il microfono ha raccolto la voce. La differenza dà la posizione
 //! esatta della ripresa nel brano; resta da misurare solo il ritardo proprio dell'apparecchio.
-use super::{dsp::Stereo, fx::Reverb, pitch, Ctx, Res, Ui, SR};
+use super::{dsp::Stereo, fx::{Reverb, SPACES}, pitch, Ctx, Res, Ui, SR};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use serde_json::json;
@@ -53,6 +53,10 @@ struct Shared {
     gain: [F32; 4],
     mon: F32,
     mon_rev: F32,
+    mon_space: AtomicU32,
+    /// Quanto dopo averla cantata la voce torna in cuffia, in millisecondi (0 = non si sa)
+    lag: F32,
+    zero: Instant,
     pos: F64,
     seek: F64, // NaN = nessuno
     gate: F64, // prima di questo punto si sente solo il conteggio
@@ -65,11 +69,24 @@ struct Shared {
     mic: F32,
     rec: AtomicBool,
     fail: AtomicBool,
+    /// Un flusso è caduto: alla prossima richiesta va riaperto
+    broken: AtomicBool,
 }
 
+/// Che strada prendono i flussi audio.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Speed {
+    /// Bassa latenza senza zittire le altre applicazioni; esclusiva se il driver non la offre
+    #[default]
+    Auto,
+    /// Come sopra, ma mai esclusiva: per il semplice ascolto
+    Gentle,
+    Alone,
+    Plain,
+}
 enum Cmd {
-    Out(String, mpsc::Sender<Res<String>>),
-    In(Option<String>, mpsc::Sender<Res<String>>),
+    Out(String, Speed, mpsc::Sender<Res<String>>),
+    In(Option<String>, Speed, mpsc::Sender<Res<String>>),
 }
 /// Quello che il microfono ha raccolto.
 #[derive(Default)]
@@ -92,6 +109,7 @@ pub struct Audio {
     s: Arc<Shared>,
     tx: Mutex<mpsc::Sender<Cmd>>,
     tape: Arc<Mutex<Tape>>,
+    way: Arc<Mutex<[String; 2]>>,
 }
 
 type Meta = (u64, Instant);
@@ -118,6 +136,9 @@ impl Audio {
             gain: [F32::new(), F32::new(), F32::new(), F32::new()],
             mon: F32::new(),
             mon_rev: F32::new(),
+            mon_space: AtomicU32::new(1),
+            lag: F32::new(),
+            zero: Instant::now(),
             pos: F64(AtomicU64::new(0)),
             seek: F64(AtomicU64::new(f64::NAN.to_bits())),
             gate: F64(AtomicU64::new(f64::NEG_INFINITY.to_bits())),
@@ -129,6 +150,7 @@ impl Audio {
             mic: F32::new(),
             rec: AtomicBool::new(false),
             fail: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
         });
         for (g, v) in s.gain.iter().zip([1., 0., 1., 1.]) {
             g.set(v);
@@ -137,21 +159,27 @@ impl Audio {
         let (tx, rx) = mpsc::channel();
         let (a, b, u) = (s.clone(), tape.clone(), ui.clone());
         // I flussi audio vivono tutti in questo filo: su Windows non si possono spostare
-        std::thread::spawn(move || control(rx, a, b, u));
+        let way: Arc<Mutex<[String; 2]>> = Default::default();
+        let w = way.clone();
+        std::thread::spawn(move || control(rx, a, b, u, w));
         let a = s.clone();
         std::thread::spawn(move || ticker(a, ui));
-        Audio { s, tx: Mutex::new(tx), tape }
+        Audio { s, tx: Mutex::new(tx), tape, way }
     }
     fn ask(&self, f: impl FnOnce(mpsc::Sender<Res<String>>) -> Cmd) -> Res<String> {
         let (t, r) = mpsc::channel();
         self.tx.lock().map_err(|_| "Audio fermo")?.send(f(t)).map_err(|_| "Audio fermo")?;
         r.recv_timeout(Duration::from_secs(12)).map_err(|_| "Il dispositivo audio non risponde.".to_string())?
     }
-    pub fn output(&self, name: &str) -> Res<String> {
-        self.ask(|t| Cmd::Out(name.into(), t))
+    pub fn output(&self, name: &str, k: Speed) -> Res<String> {
+        self.ask(|t| Cmd::Out(name.into(), k, t))
     }
-    pub fn input(&self, name: Option<&str>) -> Res<String> {
-        self.ask(|t| Cmd::In(name.map(|s| s.into()), t))
+    pub fn input(&self, name: Option<&str>, k: Speed) -> Res<String> {
+        self.ask(|t| Cmd::In(name.map(|s| s.into()), k, t))
+    }
+    /// Le strade aperte adesso: [cuffia, microfono]. Vuoto se il flusso è chiuso.
+    pub fn ways(&self) -> [String; 2] {
+        self.way.lock().map(|w| w.clone()).unwrap_or_default()
     }
     pub fn load(&self, d: Deck) {
         if let Ok(mut g) = self.s.deck.lock() {
@@ -168,7 +196,8 @@ impl Audio {
             v.set(g)
         }
     }
-    pub fn monitor(&self, g: f32, rev: f32) {
+    pub fn monitor(&self, g: f32, rev: f32, space: &str) {
+        self.s.mon_space.store(SPACES.iter().position(|x| *x == space).unwrap_or(1) as u32, Relaxed);
         self.s.mon.set(g);
         self.s.mon_rev.set(rev);
     }
@@ -266,52 +295,112 @@ fn ticker(s: Arc<Shared>, ui: Arc<dyn Ui>) {
         }
         if s.fail.swap(false, Relaxed) {
             s.play.store(false, Relaxed);
-            ui.emit("audio-error", json!("Il dispositivo audio si è scollegato. Ricollegalo e scegli di nuovo le cuffie nelle Impostazioni."));
+            ui.emit("audio-error", json!("Il dispositivo audio si è fermato. Ricollega la cuffia; se succede ancora, nelle Impostazioni scegli un altro Percorso."));
         }
         idle = if p || r || l.iter().any(|v| *v > 1e-3) { 0 } else { idle + 1 };
         if idle < 20 {
-            ui.emit("tick", json!({ "pos": s.pos.get(), "play": p, "rec": r, "l": l[0], "r": l[1], "mic": l[2], "ended": s.ended.swap(false, Relaxed) }));
+            ui.emit("tick", json!({ "pos": s.pos.get(), "play": p, "rec": r, "l": l[0], "r": l[1], "mic": l[2], "lag": s.lag.get(), "ended": s.ended.swap(false, Relaxed) }));
         }
     }
 }
 
-fn control(rx: mpsc::Receiver<Cmd>, s: Arc<Shared>, tape: Arc<Mutex<Tape>>, ui: Arc<dyn Ui>) {
-    let (mut out, mut inp): (Option<cpal::Stream>, Option<cpal::Stream>) = (None, None);
+enum Stream {
+    Cpal(#[allow(dead_code)] cpal::Stream),
+    #[cfg(windows)]
+    Fast(#[allow(dead_code)] super::wasapi::Flow),
+}
+type Link = Arc<Mutex<Option<Return>>>;
+
+fn control(rx: mpsc::Receiver<Cmd>, s: Arc<Shared>, tape: Arc<Mutex<Tape>>, ui: Arc<dyn Ui>, way: Arc<Mutex<[String; 2]>>) {
+    let (mut out, mut inp): (Option<Stream>, Option<Stream>) = (None, None);
+    // Richiesta che ha aperto ogni flusso e nome del dispositivo ottenuto
+    let mut have: [Option<(String, Speed, String)>; 2] = [None, None];
+    let same = |h: &Option<(String, Speed, String)>, name: &str, k: Speed, w: String, input: bool| -> Option<String> {
+        let (n, q, real) = h.as_ref()?;
+        // La strada veloce va bene sia per cantare sia per ascoltare
+        let ok = n == name && (*q == k || (w == "veloce" && matches!(k, Speed::Auto | Speed::Gentle)));
+        // Se si usa il dispositivo predefinito, Windows può averlo cambiato nel frattempo
+        (ok && (!name.is_empty() || pick("", input).is_ok_and(|d| host_name(&d) == *real))).then(|| real.clone())
+    };
     // Il ritorno in cuffia passa dal flusso d'ingresso a quello d'uscita
-    let mon: Arc<Mutex<Option<(rtrb::Consumer<f32>, usize)>>> = Default::default();
-    let stop: Arc<Mutex<Arc<AtomicBool>>> = Default::default();
-    let _keep = (&out, &inp);
+    let mon: Link = Default::default();
+    let mut stop = Arc::new(AtomicBool::new(false));
+    let note = |i: usize, t: &str| {
+        if let Ok(mut w) = way.lock() {
+            w[i] = t.into();
+        }
+    };
     while let Ok(c) = rx.recv() {
+        // Dopo un guasto si riapre tutto
+        if s.fail.load(Relaxed) || s.broken.swap(false, Relaxed) {
+            have = [None, None];
+        }
         match c {
-            Cmd::Out(name, r) => {
-                out = None;
-                let _ = r.send(open_out(&name, &s, &mon).map(|(st, n)| {
+            Cmd::Out(name, k, r) => {
+                if let Some(n) = same(&have[0], &name, k, way.lock().map(|w| w[0].clone()).unwrap_or_default(), false) {
+                    let _ = r.send(Ok(n));
+                    continue;
+                }
+                drop(out.take());
+                have[0] = None;
+                note(0, "");
+                let _ = r.send(open_out(&name, k, &s, &mon).map(|(st, n, w)| {
                     out = Some(st);
+                    have[0] = Some((name, k, n.clone()));
+                    note(0, &w);
                     n
                 }));
             }
-            Cmd::In(name, r) => {
-                inp = None;
-                if let Ok(g) = stop.lock() {
-                    g.store(true, Relaxed);
+            Cmd::In(name, k, r) => {
+                if let Some(n) = name.as_ref().and_then(|n| same(&have[1], n, k, way.lock().map(|w| w[1].clone()).unwrap_or_default(), true)) {
+                    let _ = r.send(Ok(n));
+                    continue;
+                }
+                drop(inp.take());
+                have[1] = None;
+                note(1, "");
+                stop.store(true, Relaxed);
+                if let Ok(mut m) = mon.lock() {
+                    *m = None;
                 }
                 s.mic.set(0.);
+                s.lag.set(0.);
                 let Some(name) = name else {
+                    // Senza microfono non serve tenere la cuffia tutta per sé
+                    if way.lock().is_ok_and(|w| w[0] == "esclusiva") && !s.play.load(Relaxed) {
+                        drop(out.take());
+                        have[0] = None;
+                        note(0, "");
+                    }
                     let _ = r.send(Ok(String::new()));
                     continue;
                 };
-                let flag = Arc::new(AtomicBool::new(false));
-                if let Ok(mut g) = stop.lock() {
-                    *g = flag.clone();
-                }
-                let _ = r.send(open_in(&name, &s, &tape, &ui, &mon, flag).map(|(st, n)| {
+                stop = Arc::new(AtomicBool::new(false));
+                let _ = r.send(open_in(&name, k, &s, &tape, &ui, &mon, stop.clone()).map(|(st, n, w)| {
                     inp = Some(st);
+                    have[1] = Some((name, k, n.clone()));
+                    note(1, &w);
                     n
                 }));
             }
         }
     }
-    drop((out, inp));
+}
+
+#[cfg(windows)]
+fn ways(k: Speed) -> Vec<super::wasapi::Way> {
+    use super::wasapi::Way::*;
+    match k {
+        Speed::Auto => vec![Quick, Alone, Plain],
+        Speed::Gentle => vec![Quick, Plain],
+        Speed::Alone => vec![Alone, Quick, Plain],
+        Speed::Plain => vec![Plain],
+    }
+}
+#[cfg(windows)]
+fn way_name(w: super::wasapi::Way) -> String {
+    use super::wasapi::Way::*;
+    match w { Quick => "veloce", Alone => "esclusiva", Plain => "normale" }.into()
 }
 
 fn pick(name: &str, input: bool) -> Res<cpal::Device> {
@@ -323,7 +412,16 @@ fn pick(name: &str, input: bool) -> Res<cpal::Device> {
     if input { h.default_input_device() } else { h.default_output_device() }.ok_or_else(|| if input { "Nessun microfono trovato. Collega la cuffia e riprova.".into() } else { "Nessuna uscita audio trovata.".into() })
 }
 
-fn open_out(name: &str, s: &Arc<Shared>, mon: &Arc<Mutex<Option<(rtrb::Consumer<f32>, usize)>>>) -> Res<(cpal::Stream, String)> {
+fn open_out(name: &str, k: Speed, s: &Arc<Shared>, mon: &Link) -> Res<(Stream, String, String)> {
+    #[cfg(windows)]
+    {
+        let (a, m, f) = (s.clone(), mon.clone(), s.clone());
+        if let Ok(x) = super::wasapi::output(name, ways(k), move |rate| player(a, m, rate), move || { f.fail.store(true, Relaxed); f.broken.store(true, Relaxed) }) {
+            let (n, w) = (x.name.clone(), way_name(x.way));
+            return Ok((Stream::Fast(x), n, w));
+        }
+    }
+    let _ = k;
     let d = pick(name, false)?;
     let c = d.default_output_config().ctx("L'uscita audio non risponde")?;
     let st = match c.sample_format() {
@@ -334,23 +432,138 @@ fn open_out(name: &str, s: &Arc<Shared>, mon: &Arc<Mutex<Option<(rtrb::Consumer<
         f => Err(format!("Formato audio non gestito: {f}")),
     }?;
     st.play().ctx("L'uscita audio non parte")?;
-    Ok((st, host_name(&d)))
+    Ok((Stream::Cpal(st), host_name(&d), "normale".into()))
 }
 
-fn out_stream<T: SizedSample + FromSample<f32> + Send + 'static>(d: &cpal::Device, c: &cpal::SupportedStreamConfig, s: &Arc<Shared>, mon: &Arc<Mutex<Option<(rtrb::Consumer<f32>, usize)>>>) -> Res<cpal::Stream> {
-    let (ch, rate) = (c.channels() as usize, c.sample_rate().0 as f64);
-    let (s, mon, f) = (s.clone(), mon.clone(), s.clone());
+fn out_stream<T: SizedSample + FromSample<f32> + Send + 'static>(d: &cpal::Device, c: &cpal::SupportedStreamConfig, s: &Arc<Shared>, mon: &Link) -> Res<cpal::Stream> {
+    let ch = c.channels() as usize;
+    let mut h = player(s.clone(), mon.clone(), c.sample_rate().0 as usize);
+    let mut x: Vec<[f32; 2]> = vec![[0.; 2]; 8192];
+    let f = s.clone();
+    d.build_output_stream(
+        &c.config(),
+        move |o: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let ts = info.timestamp();
+            let at = Instant::now() + ts.playback.duration_since(&ts.callback).unwrap_or_default();
+            let n = o.len() / ch;
+            if x.len() < n {
+                x.resize(n, [0.; 2]);
+            }
+            h(&mut x[..n], at);
+            for (fr, [l, r]) in o.chunks_exact_mut(ch).zip(&x) {
+                match ch {
+                    1 => fr[0] = T::from_sample(0.5 * (l + r)),
+                    _ => {
+                        fr[0] = T::from_sample(*l);
+                        fr[1] = T::from_sample(*r);
+                        fr[2..].fill(T::EQUILIBRIUM);
+                    }
+                }
+            }
+        },
+        move |_| { f.fail.store(true, Relaxed); f.broken.store(true, Relaxed) },
+        None,
+    )
+    .ctx("L'uscita audio non si apre")
+}
+
+/// Il ritorno del microfono in cuffia: tiene la scorta più piccola possibile.
+///
+/// Microfono e cuffia hanno due orologi diversi e consegnano a blocchi. La scorta si misura e si
+/// corregge leggendo appena più in fretta o più piano, senza tagli che si sentirebbero.
+struct Return {
+    c: rtrb::Consumer<f32>,
+    rate: f64,
+    /// Campioni letti finora, e a che istante il microfono ha raccolto il campione `cap.0`
+    used: u64,
+    cap: Arc<(AtomicU64, F64)>,
+    margin: f64,
+    low: f64,
+    seen: f64,
+    nudge: f64,
+    age: u32,
+    f: f64,
+    m: [f32; 4],
+}
+impl Return {
+    fn new(c: rtrb::Consumer<f32>, rate: usize, cap: Arc<(AtomicU64, F64)>) -> Self {
+        Return { c, rate: rate as f64, used: 0, cap, margin: 0.001, low: f64::MAX, seen: 0., nudge: 0., age: 0, f: 0., m: [0.; 4] }
+    }
+    fn drop_all_but(&mut self, keep: usize) {
+        let n = self.c.slots();
+        if n > keep {
+            if let Ok(k) = self.c.read_chunk(n - keep) {
+                k.commit_all();
+                self.used += (n - keep) as u64;
+            }
+        }
+    }
+    /// Prima di un blocco di `n` campioni a `rate`, che si sentirà all'istante `at`. Rende il ritardo in ms.
+    fn begin(&mut self, n: usize, rate: f64, at: f64) -> f32 {
+        let need = n as f64 * self.rate / rate + 3.;
+        if self.c.slots() as f64 > need + self.rate * 0.03 {
+            self.drop_all_but((need + self.margin * self.rate) as usize);
+        }
+        let lag = at - (self.cap.1.get() + (self.used as f64 - self.cap.0.load(Relaxed) as f64) / self.rate);
+        (lag * 1000.) as f32
+    }
+    #[inline]
+    fn next(&mut self, rate: f64) -> f32 {
+        self.f += self.rate / rate * (1. + self.nudge);
+        while self.f >= 1. {
+            match self.c.pop() {
+                Ok(v) => {
+                    self.f -= 1.;
+                    self.used += 1;
+                    self.m = [self.m[1], self.m[2], self.m[3], v];
+                }
+                Err(_) => {
+                    // Finita la scorta: si sfuma e la prossima volta se ne tiene un po' di più
+                    self.f = 0.999;
+                    self.low = -1.;
+                    self.m = [self.m[1], self.m[2], self.m[3], self.m[3] * 0.98];
+                    break;
+                }
+            }
+        }
+        let [a, b, c, d] = self.m;
+        let (m, n, f) = (0.5 * (c - a), 0.5 * (d - b), self.f.min(1.) as f32);
+        ((2. * b - 2. * c + m + n) * f + (-3. * b + 3. * c - 2. * m - n)) * f * f + m * f + b
+    }
+    fn end(&mut self, n: usize, rate: f64) {
+        self.age = self.age.saturating_add(1);
+        if self.low < 0. {
+            self.low = f64::MAX;
+            if self.age > 60 {
+                self.margin = (self.margin + 0.001).min(0.015);
+            }
+            self.nudge = -0.004;
+            self.seen = 0.;
+            return;
+        }
+        self.low = self.low.min(self.c.slots() as f64 / self.rate);
+        self.seen += n as f64 / rate;
+        if self.seen > 0.25 {
+            self.nudge = ((self.low - self.margin) * 1.5).clamp(-0.004, 0.004);
+            self.low = f64::MAX;
+            self.seen = 0.;
+        }
+    }
+}
+
+/// Riempie i blocchi per la cuffia: base, voci, conteggio e ritorno del microfono.
+/// Riceve anche l'istante in cui il blocco si sentirà.
+fn player(s: Arc<Shared>, mon: Link, rate: usize) -> Box<dyn FnMut(&mut [[f32; 2]], Instant) + Send> {
+    let rate = rate as f64;
     let step = SR as f64 / rate;
     let mut deck: Arc<Deck> = Default::default();
     let mut ver = u32::MAX;
     let mut g = [0f32; 4];
     let mut fade = 0f32;
-    let mut rev = Reverb::new("piastra");
-    let (mut mg, mut m0, mut m1, mut mf) = (0f32, 0f32, 0f32, 0f64);
-    d.build_output_stream(
-        &c.config(),
-        move |o: &mut [T], info: &cpal::OutputCallbackInfo| {
-            let now = Instant::now();
+    let mut rev: Vec<Reverb> = SPACES.iter().map(|x| Reverb::at(x, rate as usize)).collect();
+    let (mut mg, mut mr) = (0f32, 0f32);
+    Box::new(
+        move |o: &mut [[f32; 2]], at: Instant| {
             let v = s.ver.load(Relaxed);
             if v != ver {
                 if let Ok(d) = s.deck.try_lock() {
@@ -368,30 +581,26 @@ fn out_stream<T: SizedSample + FromSample<f32> + Send + 'static>(d: &cpal::Devic
             let play = s.play.load(Relaxed);
             let len = deck.len() as f64 / SR as f64;
             if play {
-                let ts = info.timestamp();
-                let lat = ts.playback.duration_since(&ts.callback).unwrap_or_default();
                 if let Ok(mut a) = s.anchor.try_lock() {
                     if s.play.load(Relaxed) {
-                        *a = Some((now + lat, pos));
+                        *a = Some((at, pos));
                     }
                 }
             }
             let (gate, beat) = (s.gate.get(), s.beat.get());
             let mut mc = mon.try_lock().ok();
             let mut mc = mc.as_mut().and_then(|m| m.as_mut());
-            if let Some((c, _)) = mc.as_mut() {
-                // Il ritorno in cuffia non deve accumulare ritardo
-                let keep = o.len() / ch * 2 + 256;
-                let n = c.slots();
-                if n > keep * 2 {
-                    if let Ok(k) = c.read_chunk(n - keep) {
-                        k.commit_all();
-                    }
+            if let Some(m) = mc.as_mut() {
+                let l = m.begin(o.len(), rate, at.saturating_duration_since(s.zero).as_secs_f64());
+                if (0. ..1000.).contains(&l) {
+                    let k = s.lag.get();
+                    s.lag.set(if k > 0. { k + (l - k) * 0.05 } else { l });
                 }
             }
+            let rev = &mut rev[s.mon_space.load(Relaxed) as usize % SPACES.len()];
             let (want, wrev) = (s.mon.get(), s.mon_rev.get());
             let (mut pl, mut pr) = (0f32, 0f32);
-            for fr in o.chunks_exact_mut(ch) {
+            for fr in o.iter_mut() {
                 let (mut l, mut r) = (0f32, 0f32);
                 fade += (if play { 1. } else { 0. } - fade) * 0.004;
                 if fade > 1e-4 {
@@ -431,18 +640,13 @@ fn out_stream<T: SizedSample + FromSample<f32> + Send + 'static>(d: &cpal::Devic
                     pos += step / SR as f64;
                 }
                 mg += (want - mg) * 0.001;
-                if let Some((c, mr)) = mc.as_mut() {
-                    mf += *mr as f64 / rate;
-                    while mf >= 1. {
-                        mf -= 1.;
-                        m0 = m1;
-                        m1 = c.pop().unwrap_or(m1 * 0.99);
-                    }
+                mr += (wrev - mr) * 0.001;
+                if let Some(m) = mc.as_mut() {
+                    let v = m.next(rate) * mg;
                     if mg > 1e-4 {
-                        let v = (m0 + (m1 - m0) * mf as f32) * mg;
                         let (a, b) = rev.run(v);
-                        l += v + a * wrev;
-                        r += v + b * wrev;
+                        l += v + a * mr;
+                        r += v + b * mr;
                     }
                 }
                 // Protezione morbida: più fader al massimo non devono gracchiare
@@ -450,14 +654,10 @@ fn out_stream<T: SizedSample + FromSample<f32> + Send + 'static>(d: &cpal::Devic
                 (l, r) = (soft(l), soft(r));
                 pl = pl.max(l.abs());
                 pr = pr.max(r.abs());
-                match ch {
-                    1 => fr[0] = T::from_sample(0.5 * (l + r)),
-                    _ => {
-                        fr[0] = T::from_sample(l);
-                        fr[1] = T::from_sample(r);
-                        fr[2..].fill(T::EQUILIBRIUM);
-                    }
-                }
+                *fr = [l, r];
+            }
+            if let Some(m) = mc.as_mut() {
+                m.end(o.len(), rate);
             }
             if play && pos >= len && len > 0. {
                 pos = len;
@@ -468,66 +668,97 @@ fn out_stream<T: SizedSample + FromSample<f32> + Send + 'static>(d: &cpal::Devic
             s.out[0].set(s.out[0].get().max(pl));
             s.out[1].set(s.out[1].get().max(pr));
         },
-        move |_| f.fail.store(true, Relaxed),
-        None,
     )
-    .ctx("L'uscita audio non si apre")
 }
 
-fn open_in(name: &str, s: &Arc<Shared>, tape: &Arc<Mutex<Tape>>, ui: &Arc<dyn Ui>, mon: &Arc<Mutex<Option<(rtrb::Consumer<f32>, usize)>>>, stop: Arc<AtomicBool>) -> Res<(cpal::Stream, String)> {
-    let d = pick(name, true)?;
-    let c = d.default_input_config().ctx("Il microfono non risponde. In Windows controlla Impostazioni, Privacy, Microfono")?;
-    let rate = c.sample_rate().0 as usize;
+/// Le tre code che partono dal microfono: registrazione, tempi, ritorno in cuffia.
+struct Ear {
+    s: Arc<Shared>,
+    px: rtrb::Producer<[f32; 2]>,
+    pm: rtrb::Producer<Meta>,
+    pn: rtrb::Producer<f32>,
+    cap: Arc<(AtomicU64, F64)>,
+    n: u64,
+    k: u64,
+}
+impl Ear {
+    fn hear(&mut self, x: impl Iterator<Item = [f32; 2]>, at: Instant) {
+        let _ = self.pm.push((self.n, at));
+        self.cap.0.store(self.k, Relaxed);
+        self.cap.1.set(at.saturating_duration_since(self.s.zero).as_secs_f64());
+        let mut pk = 0f32;
+        for [a, b] in x {
+            pk = pk.max(a.abs()).max(b.abs());
+            // Se la coda è piena il conteggio avanza lo stesso: la ripresa non slitta
+            if self.px.push([a, b]).is_ok() {
+                self.n += 1;
+            }
+            if self.pn.push(if a.abs() > b.abs() { a } else { b }).is_ok() {
+                self.k += 1;
+            }
+        }
+        self.s.mic.set(self.s.mic.get().max(pk));
+    }
+}
+fn ear(rate: usize, s: &Arc<Shared>, tape: &Arc<Mutex<Tape>>, ui: &Arc<dyn Ui>, mon: &Link, stop: Arc<AtomicBool>) -> Ear {
     let (px, cx) = rtrb::RingBuffer::<[f32; 2]>::new(rate * 2);
     let (pm, cm) = rtrb::RingBuffer::<Meta>::new(4096);
     let (pn, cn) = rtrb::RingBuffer::<f32>::new(rate / 2);
-    let st = match c.sample_format() {
-        SampleFormat::F32 => in_stream::<f32>(&d, &c, s, px, pm, pn),
-        SampleFormat::I16 => in_stream::<i16>(&d, &c, s, px, pm, pn),
-        SampleFormat::I32 => in_stream::<i32>(&d, &c, s, px, pm, pn),
-        SampleFormat::U16 => in_stream::<u16>(&d, &c, s, px, pm, pn),
-        f => Err(format!("Formato del microfono non gestito: {f}")),
-    }?;
-    st.play().ctx("Il microfono non parte")?;
+    let cap = Arc::new((AtomicU64::new(0), F64(AtomicU64::new(0))));
     if let Ok(mut m) = mon.lock() {
-        *m = Some((cn, rate));
+        *m = Some(Return::new(cn, rate, cap.clone()));
     }
     if let Ok(mut t) = tape.lock() {
         *t = Tape { rate, ..Default::default() };
     }
-    let (s, tape, ui) = (s.clone(), tape.clone(), ui.clone());
-    std::thread::spawn(move || listen(cx, cm, rate, s, tape, ui, stop));
-    Ok((st, host_name(&d)))
+    let (a, tape, ui) = (s.clone(), tape.clone(), ui.clone());
+    std::thread::spawn(move || listen(cx, cm, rate, a, tape, ui, stop));
+    Ear { s: s.clone(), px, pm, pn, cap, n: 0, k: 0 }
 }
 
-fn in_stream<T: SizedSample + Send + 'static>(d: &cpal::Device, c: &cpal::SupportedStreamConfig, s: &Arc<Shared>, mut px: rtrb::Producer<[f32; 2]>, mut pm: rtrb::Producer<Meta>, mut pn: rtrb::Producer<f32>) -> Res<cpal::Stream>
+fn open_in(name: &str, k: Speed, s: &Arc<Shared>, tape: &Arc<Mutex<Tape>>, ui: &Arc<dyn Ui>, mon: &Link, stop: Arc<AtomicBool>) -> Res<(Stream, String, String)> {
+    #[cfg(windows)]
+    {
+        let (a, t, u, m, q, f) = (s.clone(), tape.clone(), ui.clone(), mon.clone(), stop.clone(), s.clone());
+        let make = move |rate: usize| -> super::wasapi::Take {
+            let mut e = ear(rate, &a, &t, &u, &m, q);
+            Box::new(move |x: &[[f32; 2]], at: Instant| e.hear(x.iter().copied(), at))
+        };
+        if let Ok(x) = super::wasapi::input(name, ways(k), make, move || { f.fail.store(true, Relaxed); f.broken.store(true, Relaxed) }) {
+            let (n, w) = (x.name.clone(), way_name(x.way));
+            return Ok((Stream::Fast(x), n, w));
+        }
+    }
+    let _ = k;
+    let d = pick(name, true)?;
+    let c = d.default_input_config().ctx("Il microfono non risponde. In Windows controlla Impostazioni, Privacy, Microfono")?;
+    let e = ear(c.sample_rate().0 as usize, s, tape, ui, mon, stop);
+    let st = match c.sample_format() {
+        SampleFormat::F32 => in_stream::<f32>(&d, &c, s, e),
+        SampleFormat::I16 => in_stream::<i16>(&d, &c, s, e),
+        SampleFormat::I32 => in_stream::<i32>(&d, &c, s, e),
+        SampleFormat::U16 => in_stream::<u16>(&d, &c, s, e),
+        f => Err(format!("Formato del microfono non gestito: {f}")),
+    }?;
+    st.play().ctx("Il microfono non parte")?;
+    Ok((Stream::Cpal(st), host_name(&d), "normale".into()))
+}
+
+fn in_stream<T: SizedSample + Send + 'static>(d: &cpal::Device, c: &cpal::SupportedStreamConfig, s: &Arc<Shared>, mut e: Ear) -> Res<cpal::Stream>
 where
     f32: FromSample<T>,
 {
     let ch = c.channels() as usize;
-    let (s, f) = (s.clone(), s.clone());
-    let mut n = 0u64;
+    let f = s.clone();
     d.build_input_stream(
         &c.config(),
         move |x: &[T], info: &cpal::InputCallbackInfo| {
             let now = Instant::now();
             let ts = info.timestamp();
             let lat = ts.callback.duration_since(&ts.capture).unwrap_or_default();
-            let _ = pm.push((n, now.checked_sub(lat).unwrap_or(now)));
-            let mut pk = 0f32;
-            for fr in x.chunks_exact(ch) {
-                let a = f32::from_sample(fr[0]);
-                let b = if ch > 1 { f32::from_sample(fr[1]) } else { a };
-                pk = pk.max(a.abs()).max(b.abs());
-                // Se la coda è piena il conteggio avanza lo stesso: la ripresa non slitta
-                if px.push([a, b]).is_ok() {
-                    n += 1;
-                }
-                let _ = pn.push(if a.abs() > b.abs() { a } else { b });
-            }
-            s.mic.set(s.mic.get().max(pk));
+            e.hear(x.chunks_exact(ch).map(|fr| { let a = f32::from_sample(fr[0]); [a, if ch > 1 { f32::from_sample(fr[1]) } else { a }] }), now.checked_sub(lat).unwrap_or(now));
         },
-        move |_| f.fail.store(true, Relaxed),
+        move |_| { f.fail.store(true, Relaxed); f.broken.store(true, Relaxed) },
         None,
     )
     .ctx("Il microfono non si apre")
@@ -628,6 +859,44 @@ pub fn measure(t: &Take) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Microfono e cuffia con blocchi, frequenze e orologi diversi: il ritorno resta pulito e breve.
+    #[test]
+    fn ritorno_in_cuffia_breve_e_pulito() {
+        for (ri, ro, bi, bo, drift, max) in [(48000., 48000., 120, 120, 1., 3.), (48000., 48000., 128, 128, 1.0003, 4.), (44100., 48000., 441, 144, 0.9998, 6.), (48000., 48000., 480, 480, 1., 12.), (16000., 48000., 160, 480, 1., 12.)] {
+            let (mut p, c) = rtrb::RingBuffer::<f32>::new(48000);
+            let cap = Arc::new((AtomicU64::new(0), F64(AtomicU64::new(0))));
+            let mut r = Return::new(c, ri as usize, cap.clone());
+            let (mut ti, mut to, mut k, mut out, mut lag) = (0f64, 0.0013f64, 0u64, vec![], 0f32);
+            while to < 12. {
+                let (ei, eo) = (ti + bi as f64 / (ri * drift), to + bo as f64 / ro);
+                if ei <= to {
+                    // Un blocco del microfono arriva quando è pieno
+                    cap.0.store(k, Relaxed);
+                    cap.1.set(ti);
+                    for i in 0..bi {
+                        let _ = p.push((std::f64::consts::TAU * 220. * (ti + i as f64 / (ri * drift))).sin() as f32 * 0.5);
+                        k += 1;
+                    }
+                    ti = ei;
+                } else {
+                    lag = r.begin(bo, ro, to + 2. * bo as f64 / ro);
+                    for _ in 0..bo {
+                        out.push(r.next(ro));
+                    }
+                    r.end(bo, ro);
+                    to = eo;
+                }
+            }
+            let y = &out[out.len() - 4 * ro as usize..];
+            // Un seno resta un seno: gli scatti si vedono nella seconda differenza
+            let w = std::f32::consts::TAU * 220. / ro as f32;
+            let worst = y.windows(3).map(|v| (v[2] - 2. * v[1] + v[0]).abs()).fold(0f32, f32::max);
+            assert!(worst < 0.5 * w * w * 1.6 + 2e-3, "{ri}/{ro} blocchi {bi}/{bo}: scatto {worst}");
+            let min = (bi as f64 / ri + 2. * bo as f64 / ro) as f32 * 1000.;
+            eprintln!("{ri}/{ro} blocchi {bi}/{bo}: {lag:.1} ms (minimo teorico {min:.1})");
+            assert!(lag < min + max && lag > min * 0.9, "{lag}");
+        }
+    }
     #[test]
     fn misura_il_ritardo_dell_apparecchio() {
         let (p, _) = probe();

@@ -5,7 +5,7 @@
 ---
 
 > [!NOTE]
-> **Version 0.3.1, being tested.** The first Release with the installer will follow testing on a real PC.
+> **Version 0.4.0, being tested.** The first Release with the installer will follow testing on a real PC.
 
 Pick a song, the program removes the singer, you sing with headphones on. When you stop the tape your voice is already tuned, cleaned and mixed with the backing track. Everything runs on your computer. The interface is in Italian.
 
@@ -16,6 +16,7 @@ Songs shown in the pictures are invented.
 ## Features
 
 - **Backing track** from any song (MP3, M4A, FLAC, WAV, AIFF, OGG) with Ultimate Vocal Remover's MDX-Net models, optionally keeping the backing vocals. Key, tuning and tempo are detected.
+- **Hear yourself** with low latency (WASAPI, no extra driver) and reverb while you sing.
 - **MIDI karaoke** (`.mid`, `.kar`): lyrics and melody come from the file, adjustable speed, lossless key change.
 - **Second voice from the MIDI**: the vocoder/harmonizer part (channel 5) sung with your own voice.
 - **From a link**, through an optional yt-dlp component. Only download what you have the right to use.

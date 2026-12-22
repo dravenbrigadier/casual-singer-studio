@@ -6,7 +6,7 @@ function vai(p){
   if(!S.v&&!LIBERE.includes(p))p='canzoni';
   const mic=S.page==='registra'||S.page==='timbro';S.page=p;disegna();
   // Il microfono resta acceso solo dove serve
-  if(p==='registra')prova(()=>call('mic',{on:true}).then(ritorno));else if(mic&&!S.rec)call('mic',{on:false}).catch(()=>{});
+  if(p==='registra')prova(async()=>{S.lag=0;S.vie=(await call('mic',{on:true})).ways;ritorno();ritardo()});else if(mic&&!S.rec)call('mic',{on:false}).catch(()=>{});
   if(p==='opzioni')call('settings').then(s=>{S.set=s;if(S.page==='opzioni')disegna()});
 }
 function disegna(){
@@ -41,7 +41,12 @@ function fader(i,d,save,f){
   if(save){clearTimeout(fT[i]);call('fader',{i,db:d,save:true}).catch(errore)}else if(!fT[i])fT[i]=setTimeout(()=>{fT[i]=0;call('fader',{i,db:k?song().mix[k]:S.orig}).catch(()=>{})},40);
   if(i===1&&S.page==='registra'){const o=$('[data-r=orig]');if(o)o.checked=d>-40}
 }
-const ritorno=()=>call('monitor',store.get('mon',false)?{gain:.9,rev:.12}:{gain:0,rev:0}).catch(()=>{});
+const cuffia=()=>({gain:.9,rev:.3,space:'sala',...store.get('cuffia',{})});
+const ritorno=()=>{const c=cuffia();return call('monitor',store.get('mon',false)?c:{...c,gain:0,rev:0}).catch(()=>{})};
+/** Quanto dopo averla cantata la voce torna in cuffia, senza il tempo proprio dell'apparecchio. */
+const VIE={veloce:'percorso veloce',esclusiva:'uso esclusivo',normale:'percorso normale di Windows'};
+function ritardo(){const e=$('[data-lag]');if(!e)return;const w=S.vie||[],v=w.includes('normale')?'normale':w.includes('esclusiva')?'esclusiva':w[0];
+  e.textContent=S.lag>0?`Ritardo in cuffia circa ${Math.round(S.lag)} ms, ${VIE[v]||'percorso in apertura'}.${S.lag>45?' È troppo per ascoltarsi: spegni il ritorno o prova un\'altra uscita audio.':''}`:'Il ritardo compare appena canti.'}
 
 // ───────────── regolazioni e lavori ─────────────
 let rT;
@@ -148,7 +153,7 @@ document.addEventListener('contextmenu',e=>{if(!/INPUT|TEXTAREA/.test(e.target.t
 // ───────────── eventi del motore e animazione ─────────────
 const vu=[new Vu($('#vu-l')),new Vu($('#vu-r')),new Vu($('#vu-m'))],bob=new Bobine($('#bobine'));
 function evento(e,d){
-  if(e==='tick'){
+  if(e==='tick'){if(d.lag&&(!S.lag||Math.abs(d.lag-S.lag)>1)){S.lag=d.lag;ritardo()}
     S.lv=[d.l,d.r,d.mic];
     if(S.play!==d.play){S.play=d.play;tasti()}
     // L'orologio locale scorre liscio; si corregge solo se si allontana

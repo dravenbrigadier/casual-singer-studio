@@ -40,13 +40,24 @@ pub struct Settings {
     pub auto_update: bool,
     pub last_check: u64,
     pub last_version: String,
+    /// Percorso audio: "auto", "esclusiva", "normale"
+    pub path: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new() }
+        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new(), path: "auto".into() }
     }
 }
 impl Settings {
+    /// Che strada usare quando si canta e quando si ascolta soltanto.
+    fn speed(&self, mic: bool) -> audio::Speed {
+        match (self.path.as_str(), mic) {
+            ("normale", _) => audio::Speed::Plain,
+            ("esclusiva", true) => audio::Speed::Alone,
+            (_, true) => audio::Speed::Auto,
+            _ => audio::Speed::Gentle,
+        }
+    }
     fn pair(&self) -> String {
         format!("{} | {}", self.out, self.mic)
     }
@@ -469,9 +480,10 @@ impl Studio {
 
     fn wake(&self, mic: bool) -> Res<()> {
         let s = lock(&self.set).clone();
-        self.audio.output(&s.out)?;
+        // Se il microfono è già aperto si sta cantando: la cuffia resta sulla strada veloce
+        self.audio.output(&s.out, s.speed(mic || !self.audio.ways()[1].is_empty()))?;
         if mic {
-            self.audio.input(Some(&s.mic))?;
+            self.audio.input(Some(&s.mic), s.speed(true))?;
         }
         Ok(())
     }
@@ -881,16 +893,16 @@ impl Studio {
                 Ok(Value::Null)
             }
             "monitor" => {
-                self.audio.monitor(arg(&a, "gain")?, arg(&a, "rev")?);
+                self.audio.monitor(arg(&a, "gain")?, arg(&a, "rev")?, &opt::<String>(&a, "space").unwrap_or_default());
                 Ok(Value::Null)
             }
             "mic" => {
                 if opt(&a, "on").unwrap_or(true) {
                     self.wake(true)?;
                 } else if !self.audio.recording() {
-                    self.audio.input(None)?;
+                    self.audio.input(None, Default::default())?;
                 }
-                Ok(Value::Null)
+                Ok(json!({ "ways": self.audio.ways() }))
             }
             "rec" => {
                 if self.busy.load(Relaxed) {
@@ -1096,6 +1108,7 @@ impl Studio {
                 self.save_set(|x| {
                     if let Some(v) = opt(&a, "out") { x.out = v; }
                     if let Some(v) = opt(&a, "mic") { x.mic = v; }
+                    if let Some(v) = opt::<String>(&a, "path").filter(|v| ["auto", "esclusiva", "normale"].contains(&v.as_str())) { x.path = v; }
                     if let Some(v) = opt(&a, "gpu") { x.gpu = v; }
                     if let Some(v) = opt(&a, "count") { x.count = v; }
                     if let Some(v) = opt(&a, "auto_update") { x.auto_update = v; }
@@ -1235,7 +1248,7 @@ impl Studio {
     fn settings(&self) -> Value {
         let s = lock(&self.set).clone();
         let (o, i, od, id) = audio::devices();
-        json!({ "s": s, "delay": s.lag(), "measured": s.delay.contains_key(&s.pair()), "outs": o, "mics": i, "outDefault": od, "micDefault": id, "library": lock(&self.lib).clone(), "engine": onnx::status() })
+        json!({ "s": s, "delay": s.lag(), "ways": self.audio.ways(), "measured": s.delay.contains_key(&s.pair()), "outs": o, "mics": i, "outDefault": od, "micDefault": id, "library": lock(&self.lib).clone(), "engine": onnx::status() })
     }
     fn model_list(&self) -> Value {
         json!(models::LIST.iter().map(|m| { let mut v = json!(m); v["here"] = json!(models::path(&self.models, m.id).is_some()); v }).collect::<Vec<_>>())

@@ -118,6 +118,30 @@ fn main() -> Res<()> {
             codec::export(Path::new(&a[3]), &b, &Default::default())?;
             println!("resa in {:.1}s, {:.1} LUFS, guida {:?}", t.elapsed().as_secs_f32(), fx::loudness(&b), g.map(|g| fx::loudness(&g)));
         }
+        // Ritorno del microfono in cuffia: strada presa e ritardo dichiarato
+        "cuffia" => {
+            struct Q;
+            impl singer::engine::Ui for Q {
+                fn emit(&self, e: &str, v: serde_json::Value) {
+                    if e == "tick" || e == "audio-error" { println!("{e} {v}"); }
+                }
+            }
+            let k = match a[2].as_str() { "normale" => audio::Speed::Plain, "esclusiva" => audio::Speed::Alone, _ => audio::Speed::Auto };
+            let x = audio::Audio::new(std::sync::Arc::new(Q));
+            println!("{:?}", audio::devices());
+            println!("cuffia {:?}", x.output("", k));
+            println!("microfono {:?}", x.input(Some(""), k));
+            println!("strade {:?}", x.ways());
+            x.monitor(1., 0., "sala");
+            std::thread::sleep(std::time::Duration::from_secs(a[3].parse().unwrap()));
+            x.record(0., 0, 120.);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            println!("ripresa {:?}", x.stop_record().map(|t| (t.voice.len(), t.at, t.glitch)));
+            // Riaprire la stessa strada non deve interrompere nulla
+            let t = std::time::Instant::now();
+            println!("di nuovo {:?} in {:?}", x.output("", k), t.elapsed());
+            println!("chiuso {:?} {:?}", x.input(None, k), x.ways());
+        }
         "delay" => {
             let c = |p: &str| pitch::detect(&codec::decode(Path::new(p))?.0.mono());
             let (x, y) = (c(&a[2])?, c(&a[3])?);

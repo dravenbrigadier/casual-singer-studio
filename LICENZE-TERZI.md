@@ -15,6 +15,7 @@ Casual Singer Studio è distribuito con licenza MIT. Contiene o scarica i compon
 | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) | cambio di tonalità della base | MIT, Geraint Luff |
 | [GeneralUser GS](https://www.schristiancollins.com/generaluser) 2.0.3 | suoni per i MIDI | GeneralUser GS License 2.0, S. Christian Collins |
 | [RustySynth](https://github.com/sinshu/rustysynth) | sintetizzatore MIDI | MIT, Nobuaki Tanaka |
+| Freeverb, di Jezar at Dreampoint | algoritmo di riverbero, riscritto in Rust | pubblico dominio |
 | [Symphonia](https://github.com/pdeljanov/Symphonia) | lettura dei file audio | MPL 2.0 |
 | [Tauri](https://tauri.app/) e le librerie Rust in `Cargo.toml` | finestra e motore | MIT oppure Apache 2.0, salvo dove indicato |
 | Caratteri National Park, Courier Prime, Covered By Your Grace | interfaccia | SIL Open Font License 1.1 |

@@ -19,7 +19,7 @@ pub struct Mix {
     pub warm: f32,
     pub air: f32,
     pub reverb: f32,
-    /// "stanza", "piastra", "sala"
+    /// Uno di `SPACES`
     pub space: String,
     pub echo: f32,
     pub voice_db: f32,
@@ -155,7 +155,69 @@ fn deess(x: &mut [f32], amount: f32) {
 }
 
 /// Riverbero a otto linee con matrice di Hadamard.
-pub struct Reverb {
+pub const SPACES: [&str; 4] = ["stanza", "piastra", "sala", "freeverb"];
+
+pub enum Reverb {
+    Net(Net),
+    Free(Freeverb),
+}
+impl Reverb {
+    pub fn new(space: &str) -> Self {
+        Reverb::at(space, SR)
+    }
+    /// Alla frequenza della scheda audio, per il ritorno in cuffia.
+    pub fn at(space: &str, rate: usize) -> Self {
+        if space == "freeverb" { Reverb::Free(Freeverb::new(rate)) } else { Reverb::Net(Net::new(space, rate)) }
+    }
+    #[inline]
+    pub fn run(&mut self, x: f32) -> (f32, f32) {
+        match self {
+            Reverb::Net(r) => r.run(x),
+            Reverb::Free(r) => r.run(x),
+        }
+    }
+}
+
+/// Freeverb, l'algoritmo di pubblico dominio di Jezar at Dreampoint: otto filtri a pettine e quattro passa-tutto per lato.
+pub struct Freeverb {
+    comb: [Vec<(Vec<f32>, usize, f32)>; 2],
+    pass: [Vec<(Vec<f32>, usize)>; 2],
+}
+impl Freeverb {
+    pub fn new(rate: usize) -> Self {
+        let n = |k: usize, side: usize| ((k + side * 23) as f32 * rate as f32 / 44100.) as usize;
+        let comb = |s| [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617].iter().map(|k| (vec![0.; n(*k, s)], 0, 0.)).collect();
+        let pass = |s| [556, 441, 341, 225].iter().map(|k| (vec![0.; n(*k, s)], 0)).collect();
+        Freeverb { comb: [comb(0), comb(1)], pass: [pass(0), pass(1)] }
+    }
+    #[inline]
+    pub fn run(&mut self, x: f32) -> (f32, f32) {
+        // Stanza 0,8 e smorzamento 0,35 nella scala originale
+        const ROOM: f32 = 0.8 * 0.28 + 0.7;
+        const DAMP: f32 = 0.35 * 0.4;
+        let mut o = [0f32; 2];
+        for (c, y) in self.comb.iter_mut().zip(&mut o) {
+            for (b, i, lp) in c.iter_mut() {
+                let v = b[*i];
+                *lp = v * (1. - DAMP) + *lp * DAMP;
+                b[*i] = x * 0.031 + *lp * ROOM + 1e-20;
+                *i = (*i + 1) % b.len();
+                *y += v;
+            }
+        }
+        for (p, y) in self.pass.iter_mut().zip(&mut o) {
+            for (b, i) in p.iter_mut() {
+                let v = b[*i];
+                b[*i] = *y + v * 0.5;
+                *i = (*i + 1) % b.len();
+                *y = v - *y;
+            }
+        }
+        (o[0], o[1])
+    }
+}
+
+pub struct Net {
     line: Vec<Vec<f32>>,
     at: [usize; 8],
     lp: [f32; 8],
@@ -165,20 +227,21 @@ pub struct Reverb {
     pi: usize,
     diff: Vec<(Vec<f32>, usize)>,
 }
-impl Reverb {
-    pub fn new(space: &str) -> Self {
+impl Net {
+    pub fn new(space: &str, rate: usize) -> Self {
+        let q = rate as f32 / SR as f32;
         let (size, secs, damp, pre) = match space {
             "stanza" => (0.45, 0.6, 0.45, 0.004),
             "sala" => (1.35, 2.6, 0.62, 0.035),
             _ => (0.85, 1.6, 0.35, 0.018),
         };
         let base = [1031, 1327, 1523, 1801, 2053, 2311, 2593, 2857];
-        let line: Vec<Vec<f32>> = base.iter().map(|n| vec![0.; (*n as f32 * size) as usize | 1]).collect();
+        let line: Vec<Vec<f32>> = base.iter().map(|n| vec![0.; (*n as f32 * size * q) as usize | 1]).collect();
         let mut fb = [0.; 8];
         for (f, l) in fb.iter_mut().zip(&line) {
-            *f = 10f32.powf(-3. * l.len() as f32 / SR as f32 / secs);
+            *f = 10f32.powf(-3. * l.len() as f32 / rate as f32 / secs);
         }
-        Reverb { line, at: [0; 8], lp: [0.; 8], fb, damp, pre: vec![0.; ((pre * SR as f32) as usize).max(1)], pi: 0, diff: [142, 107, 379, 277].iter().map(|n| (vec![0.; *n], 0)).collect() }
+        Net { line, at: [0; 8], lp: [0.; 8], fb, damp, pre: vec![0.; ((pre * rate as f32) as usize).max(1)], pi: 0, diff: [142, 107, 379, 277].iter().map(|n| (vec![0.; (*n as f32 * q) as usize], 0)).collect() }
     }
     #[inline]
     pub fn run(&mut self, x: f32) -> (f32, f32) {
@@ -528,10 +591,12 @@ mod tests {
     }
     #[test]
     fn riverbero_si_spegne() {
-        for sp in ["stanza", "piastra", "sala"] {
+        for sp in SPACES {
             let mut r = Reverb::new(sp);
             let y: Vec<f32> = (0..SR * 4).map(|i| r.run(if i == 0 { 1. } else { 0. }).0).collect();
             assert!(rms(&y[1000..10000]) > 1e-4);
+            // Tutti gli ambienti hanno più o meno lo stesso peso
+            eprintln!("{sp}: energia {:.1} dB", db((y.iter().map(|v| v * v).sum::<f32>()).sqrt()));
             assert!(db(rms(&y[SR * 3..])) < db(rms(&y[2000..10000])) - 40., "{sp}");
         }
     }

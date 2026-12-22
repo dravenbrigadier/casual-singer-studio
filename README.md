@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.3.1-d0301f?style=for-the-badge&labelColor=3a2013" alt="Versione 0.3.1">
+  <img src="https://img.shields.io/badge/versione-0.4.0-d0301f?style=for-the-badge&labelColor=3a2013" alt="Versione 0.4.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-54635f?style=for-the-badge&labelColor=3a2013" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-54635f?style=for-the-badge&labelColor=3a2013&logo=rust&logoColor=white" alt="Rust e Tauri 2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-54635f?style=for-the-badge&labelColor=3a2013" alt="Licenza MIT"></a>
@@ -18,7 +18,7 @@
 ---
 
 > [!NOTE]
-> **Versione 0.3.1, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
+> **Versione 0.4.0, in prova.** La prima Release con l'installer arriva dopo il collaudo su un PC reale.
 
 Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando fermi il nastro la tua voce è già intonata, ripulita e mixata con la base. Tutto gira sul tuo computer: nessun account, nessun file inviato fuori.
 
@@ -50,6 +50,7 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 ### Canzone
 - Separazione con le reti MDX-Net di Ultimate Vocal Remover. In qualità alta ne lavorano due e il risultato è la media.
 - *Conserva i cori* toglie solo la voce principale.
+- **La tua voce in cuffia** a bassa latenza (WASAPI, senza driver aggiuntivi), con riverbero mentre canti.
 - **Karaoke MIDI** (`.mid`, `.kar`): testo e melodia già nel file, velocità regolabile, cambio di tonalità senza perdite.
 - **Controcanto dal MIDI**: la linea per vocoder e armonizzatore (canale 5) cantata con la tua voce.
 - **Da un link**, con un componente facoltativo basato su yt-dlp.

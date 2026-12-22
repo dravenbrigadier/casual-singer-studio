@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "casual-singer-studio"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bzip2-rs",
  "cpal",
@@ -516,6 +516,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "ureq",
+ "windows 0.62.2",
  "zip",
 ]
 

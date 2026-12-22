@@ -18,6 +18,8 @@ pub mod studio;
 pub mod tune;
 pub mod update;
 pub mod voice;
+#[cfg(windows)]
+pub mod wasapi;
 
 pub type Res<T> = Result<T, String>;
 /// Frequenza di lavoro di tutto il programma.
