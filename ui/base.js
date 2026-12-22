@@ -41,13 +41,19 @@ const prova=async f=>{try{return await f()}catch(e){errore(e)}};
 /** Finestra di dialogo: restituisce i dati del modulo, o null se si annulla. */
 function finestra(html,{ok='Conferma',no='Annulla',largo=false,rosso=false,dopo}={}){
   const d=$('#dlg');
+  // Una finestra può aprirne un'altra: la precedente finisce qui, come annullata
+  if(d.open)d.close();
+  d.fine?.();
+  d.onclick=null;
   d.className=largo?'largo':'';
   d.innerHTML=`<form method="dialog">${html}<div class="piede">${no?`<button type="button" class="tasto carta" data-no>${esc(no)}</button>`:''}${ok?`<button class="tasto ${rosso?'rosso':'acceso'}" value="ok">${esc(ok)}</button>`:''}</div></form>`;
   return new Promise(r=>{
     const f=$('form',d);let out=null;
     f.onsubmit=()=>{out=Object.fromEntries(new FormData(f))};
     const n=$('[data-no]',d);if(n)n.onclick=()=>d.close();
-    d.onclose=()=>r(out);
+    d.fine=()=>{d.fine=null;r(out)};
+    // L'evento arriva in ritardo: se intanto si è aperta un'altra finestra non la riguarda
+    d.onclose=()=>{if(!d.open)d.fine?.()};
     d.showModal();dopo?.(d);
   });
 }

@@ -1,5 +1,10 @@
 # Novità
 
+## 0.3.1 (22 dicembre 2026)
+
+- Corretto: "Elimina" non cancellava canzoni, riprese e voci. Lo stesso difetto bloccava "Incolla un testo".
+- Se un file è bloccato durante la cancellazione, la canzone resta in elenco e si può riprovare.
+
 ## 0.3.0 (22 dicembre 2026)
 
 - **Controcanto dal MIDI**: la linea scritta per vocoder e armonizzatore, di solito sul canale 5, diventa una seconda voce cantata da te, fino a tre voci. È indipendente dalla melodia, si vede in ocra mentre canti e si regola nella pagina Cori.

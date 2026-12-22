@@ -121,11 +121,13 @@ impl Library {
         for sub in ["riprese", "."] {
             for e in std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n == "brano.json" || n == "melodia.json" || n == "brano.mid" || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
+                if n == "melodia.json" || n == "brano.mid" || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
                     std::fs::remove_file(e.path()).ctx("La canzone non si elimina")?;
                 }
             }
         }
+        // Per ultimo: se un file è bloccato la canzone resta in elenco e si può riprovare
+        std::fs::remove_file(d.join("brano.json")).ctx("La canzone non si elimina")?;
         let _ = std::fs::remove_dir(d.join("riprese"));
         let _ = std::fs::remove_dir(d);
         Ok(())

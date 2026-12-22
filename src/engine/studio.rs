@@ -832,6 +832,9 @@ impl Studio {
             }
             "delete" => {
                 let id = s("id")?;
+                if self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca, poi elimina la canzone.".into());
+                }
                 if lock(&self.open).as_ref().is_some_and(|o| o.song.id == id) {
                     self.call("close", Value::Null)?;
                 }
