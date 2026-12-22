@@ -67,21 +67,25 @@ async function daLink(){
   if(r)importa(r,r.url.trim(),true);
 }
 /** Scelte di un MIDI: quale parte è la melodia, se tenerla nella base, a che velocità suonarlo. */
-const campiMidi=(i,o,fermo)=>`<label class="c">Melodia da cantare<select name="melody"><option value="">Nessuna: solo la base</option>${i.voices.map(v=>`<option value="${v.track},${v.ch}" ${o.melody&&o.melody.track===v.track&&o.melody.ch===v.ch?'selected':''}>${esc(v.name)}, ${v.notes} note</option>`).join('')}</select></label>
+const partiMidi=(i,x)=>i.voices.map(v=>`<option value="${v.track},${v.ch}" ${x&&x.track===v.track&&x.ch===v.ch?'selected':''}>${esc(v.name)}, ${v.notes} note</option>`).join('');
+const campiMidi=(i,o,fermo)=>`<label class="c">Melodia da cantare<select name="melody"><option value="">Nessuna: solo la base</option>${partiMidi(i,o.melody)}</select></label>
   <p class="nota">${i.guess?'È quella che segue meglio le parole. Se non è giusta scegline un\'altra.':'Non ho riconosciuto con sicurezza la melodia: se la conosci, sceglila tu. Serve per il punteggio e per intonarti.'}</p>
   <label class="leva"><input type="checkbox" name="keep" ${o.keep?'checked':''}><span>Lascia la melodia anche nella base</span></label>
+  <label class="c">Controcanto<select name="harmony"><option value="">Nessuno</option>${partiMidi(i,o.harmony)}</select></label>
+  <p class="nota">È la linea scritta per vocoder e armonizzatore, di solito sul canale 5. ${!i.harmony?'Qui non l\'ho riconosciuta: se c\'è, sceglila tu.':o.harmony?'La tua voce la canterà nei cori.':`L\'ho trovata sul canale ${i.harmony.ch+1}: sceglila per farla cantare alla tua voce nei cori.`}</p>
+  <label class="leva"><input type="checkbox" name="keep_harmony" ${o.keep_harmony?'checked':''}><span>Lascia anche quella nella base</span></label>
   <label class="c">Velocità <span style="display:flex;gap:12px;align-items:center"><input type="range" name="speed" min="50" max="150" value="${Math.round(o.speed*100)}" ${fermo?'disabled':''} style="flex:1"><output data-v>${Math.round(o.speed*100)}%</output></span></label>${fermo?'<p class="nota">La velocità si cambia prima di registrare: le riprese fatte andrebbero fuori tempo.</p>':''}`;
 const legaMidi=d=>{const v=$('[name=speed]',d);v.oninput=()=>$('[data-v]',d).textContent=v.value+'%'};
-const datiMidi=(r,old)=>{const[t,c]=(r.melody||'').split(',');return{melody:r.melody?{track:+t,ch:+c}:null,keep:!!r.keep,speed:r.speed?+r.speed/100:old.speed}};
+const datiMidi=(r,old)=>{const parte=x=>{const[t,c]=(x||'').split(',');return x?{track:+t,ch:+c}:null};return{melody:parte(r.melody),keep:!!r.keep,harmony:parte(r.harmony),keep_harmony:!!r.keep_harmony,speed:r.speed?+r.speed/100:old.speed}};
 async function nuovaMidi(path,f){
   const i=await prova(()=>call('midi_info',{path}));if(!i)return;
-  const o={melody:i.guess,keep:false,speed:1};
+  const o={melody:i.guess,keep:false,harmony:i.harmony,keep_harmony:false,speed:1};
   const r=await finestra(`<h2>${esc(i.title||f)}</h2><p>${mmss(i.dur)}, ${i.lyrics?`${i.lyrics} righe di testo`:'senza testo'}</p>${campiMidi(i,o)}`,{ok:'Prepara la canzone',dopo:legaMidi});
   if(r)prova(()=>call('import',{path,midi:datiMidi(r,o)}));
 }
 async function opzioniMidi(){
   const i=await prova(()=>call('midi_now'));if(!i)return;
-  const r=await finestra(`<h2>Melodia e velocità</h2>${campiMidi(i,i.opts,song().takes.length>0)}`,{ok:'Applica',dopo:legaMidi});
+  const r=await finestra(`<h2>Melodia, controcanto e velocità</h2>${campiMidi(i,i.opts,song().takes.length>0)}`,{ok:'Applica',dopo:legaMidi});
   if(r)prova(()=>call('midi_set',{midi:datiMidi(r,i.opts)}));
 }
 const serveId=o=>o.mode==='base'?[]:[...(o.choirs?['cori']:['base',...(o.high?['voce']:[])]),...(o.lyrics?['testo']:[])];
@@ -102,11 +106,11 @@ P.registra={
         <label class="leva"><input type="checkbox" data-r="orig" ${S.orig>-40?'checked':''} ${s.guide?'':'disabled'}><span>${s.midi?'Senti anche la melodia':'Senti anche il cantante originale'}</span></label>
         <label class="leva"><input type="checkbox" data-r="mon" ${store.get('mon',false)?'checked':''}><span>Senti la tua voce mentre canti</span></label>
         <label class="leva"><input type="checkbox" data-r="count" ${S.set.s.count?'checked':''}><span>Quattro battiti prima di partire</span></label>
-        <div class="riga"><button class="tasto piccolo" data-act="misura">Misura il ritardo</button><span class="nota">${S.set.measured?`${String(S.set.delay).replace('.',',')} ms`:'da fare una volta'}</span></div>${s.midi?'<div><button class="tasto piccolo" data-act="midi">Melodia e velocità</button></div>':''}</div></div>
+        <div class="riga"><button class="tasto piccolo" data-act="misura">Misura il ritardo</button><span class="nota">${S.set.measured?`${String(S.set.delay).replace('.',',')} ms`:'da fare una volta'}</span></div>${s.midi?'<div><button class="tasto piccolo" data-act="midi">Melodia, controcanto, velocità</button></div>':''}</div></div>
       ${P.riprese()}</div></div>`;
   },
   lega(r){
-    this.c=new Carta($('.registratore canvas',r));[this.c.lo,this.c.hi]=this.c.estremi(S.v);
+    this.c=new Carta($('.registratore canvas',r));[this.c.lo,this.c.hi]=this.c.estremi(S.v,[...S.v.guideNotes,...S.v.lines.flat()]);
     this.ol=$('.righe ol',r);this.now=-2;
     if(this.ol)this.ol.onclick=e=>{const l=e.target.closest('li');if(l&&!S.rec)cerca(song().lyrics[l.dataset.l].start-.4)};
     r.onchange=e=>{const k=e.target.dataset.r,on=e.target.checked;
@@ -117,6 +121,7 @@ P.registra={
   },
   passo(pos){
     const c=this.c;if(!c)return;c.span=9;c.t0=pos-2.6;c.fondo();
+    S.v.lines.flat().forEach(n=>{if(n.end>c.t0&&n.start<c.t0+c.span)c.barra(n,n.midi,pos>n.end?'#a8701a40':'#a8701a8c',null,.26)});
     S.v.guideNotes.forEach(n=>{if(n.end<c.t0||n.start>c.t0+c.span)return;const ok=pos>n.end;c.barra(n,n.midi,ok?'#1f5c8655':'#1f5c86cc')});
     if(S.rec||S.live.length){const a=S.live.filter(p=>p.t>=c.t0&&p.t<=c.t0+c.span),g=c.g;g.strokeStyle='#d0301f';g.lineWidth=3;g.lineCap='round';g.lineJoin='round';g.beginPath();let q=null;for(const p of a){const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}g.stroke()}
     else if(S.v.voice)c.linea(S.v.voice.sung,'#d0301f99',2);
@@ -217,11 +222,11 @@ P.legaTono=r=>{
 const senzaVoce=()=>`<div class="pagina due"><div class="foglio" style="display:grid"><div class="vuoto">${song().takes.length?'<h2>Preparo la ripresa</h2><p>Ancora un momento: la voce sta passando per pulizia, intonazione e mix.</p>':'<h2>Prima canta</h2><p>Registra una ripresa: qui troverai la tua voce, già lavorata, da ritoccare come vuoi.</p><button class="tasto carta" data-go="registra">Vai alla registrazione</button>'}</div></div><div class="colonna">${P.tonalita()}</div></div>`;
 
 // ───────────────────────── Cori ─────────────────────────
-const CORI={'terza+':['Terza','sopra'],'terza-':['Terza','sotto'],'quinta+':['Quinta','sopra'],'sesta-':['Sesta','sotto'],'ottava+':['Ottava','sopra'],'ottava-':['Ottava','sotto'],'doppia':['Voce','doppia']};
+const CORI={midi1:['Controcanto','voce 1'],midi2:['Controcanto','voce 2'],midi3:['Controcanto','voce 3'],'terza+':['Terza','sopra'],'terza-':['Terza','sotto'],'quinta+':['Quinta','sopra'],'sesta-':['Sesta','sotto'],'ottava+':['Ottava','sopra'],'ottava-':['Ottava','sotto'],'doppia':['Voce','doppia']};
 P.cori={
   html(){
     if(!S.v.voice)return senzaVoce();
-    return `<div class="pagina scorre" style="align-content:start"><p style="max-width:76ch">Ogni canale canta con te su un'altra linea, sempre dentro la tonalità del brano. Accendi quelli che vuoi: per un ritornello pieno bastano spesso terza sopra, terza sotto e voce doppia.</p>
+    return `<div class="pagina scorre" style="align-content:start">${S.v.lines.length?'<p style="max-width:76ch">Il controcanto segue le note scritte nel MIDI per l\'armonizzatore. Nasce dalla tua voce, quindi si sente dove quelle note ci sono e tu stai cantando.</p>':''}<p style="max-width:76ch">${S.v.lines.length?'Gli altri canali li calcola il programma':'Ogni canale canta con te su un\'altra linea'}, sempre dentro la tonalità del brano. Accendi quelli che vuoi: per un ritornello pieno bastano spesso terza sopra, terza sotto e voce doppia.</p>
     <div class="canali">${song().choirs.map((c,i)=>`<div class="pannello viti canale"><button class="tasto ${c.on?'acceso':''}" data-c="${i}" aria-pressed="${c.on}">${CORI[c.kind][0]}<br>${CORI[c.kind][1]}</button>${pot({id:'gain'+i,nome:'Livello',v:c.gain,def:.45})}${pot({id:'pan'+i,nome:'Posizione',v:c.pan,min:-1,max:1,def:0,step:.05})}</div>`).join('')}</div>
     <p class="nota">Il volume di tutti i cori insieme è l'ultimo fader del banco.</p></div>`;
   },
@@ -229,7 +234,7 @@ P.cori={
     pots(r,(k,v,fine)=>{const c=song().choirs[+k.slice(-1)];c[k.slice(0,-1)]=v;if(fine&&c.on)regola('choirs')});
     r.onclick=e=>{const b=e.target.closest('[data-c]');if(b){const c=song().choirs[b.dataset.c];c.on=!c.on;b.classList.toggle('acceso',c.on);b.setAttribute('aria-pressed',c.on);regola('choirs')}}}
 };
-for(let i=0;i<7;i++)potF['pan'+i]=v=>Math.abs(v)<.03?'centro':Math.round(Math.abs(v)*100)+(v<0?' sin.':' des.');
+for(let i=0;i<10;i++)potF['pan'+i]=v=>Math.abs(v)<.03?'centro':Math.round(Math.abs(v)*100)+(v<0?' sin.':' des.');
 
 // ───────────────────────── Timbro ─────────────────────────
 P.timbro={

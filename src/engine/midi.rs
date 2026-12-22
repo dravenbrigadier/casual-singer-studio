@@ -24,12 +24,16 @@ pub struct Opts {
     pub melody: Option<Part>,
     /// Lascia la melodia anche nella base
     pub keep: bool,
+    /// La parte scritta per l'armonizzatore: diventa il controcanto
+    pub harmony: Option<Part>,
+    /// Lascia anche quella nella base
+    pub keep_harmony: bool,
     /// 1 = velocità originale
     pub speed: f32,
 }
 impl Default for Opts {
     fn default() -> Self {
-        Opts { melody: None, keep: false, speed: 1. }
+        Opts { melody: None, keep: false, harmony: None, keep_harmony: false, speed: 1. }
     }
 }
 #[derive(Clone, Debug, Serialize)]
@@ -57,6 +61,7 @@ pub struct Song {
     pub artist: String,
     pub voices: Vec<Voice>,
     pub guess: Option<Part>,
+    pub harmony: Option<Part>,
     pub lyrics: Vec<Line>,
     pub bpm: f32,
     pub dur: f64,
@@ -196,6 +201,12 @@ pub fn parse(data: &[u8]) -> Res<Song> {
     let on: Vec<f64> = syl.iter().filter(|s| s.1.chars().any(|c| c.is_alphanumeric())).map(|s| s.0).collect();
     let guess = notes.iter().map(|(p, n)| (rate(*p, n, &names[p.track], &on), *p)).filter(|x| x.0 > 1.6).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1);
     let line = guess.and_then(|g| notes.iter().find(|n| n.0 == g)).map(|n| n.1.clone()).unwrap_or_default();
+    let harmony = notes.iter().filter(|(p, _)| Some(*p) != guess).map(|(p, n)| {
+        // Volume a zero: la traccia serve a un apparecchio, non all'orecchio
+        let mut vol = ev.iter().filter(|e| e.part.ch == p.ch && e.cmd == 0xb0 && e.d1 == 7).peekable();
+        let mute = vol.peek().is_some() && vol.all(|e| e.d2 == 0);
+        (rate_harmony(*p, n, &names[p.track], &line, mute), *p)
+    }).filter(|x| x.0 >= 1.).max_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1);
     let voices = notes
         .iter()
         .filter(|(p, _)| p.ch != 9)
@@ -204,14 +215,53 @@ pub fn parse(data: &[u8]) -> Res<Song> {
             let nm = names[p.track].as_str();
             // Se la traccia contiene più canali il suo nome non aiuta a distinguerli
             let shared = notes.iter().filter(|x| x.0.track == p.track).count() > 1;
-            Voice { part: *p, name: if nm.is_empty() || nm.len() > 60 || shared { format!("{gm}, canale {}", p.ch + 1) } else { format!("{nm} ({})", gm.to_lowercase()) }, notes: n.len() }
+            Voice { part: *p, name: if nm.is_empty() || nm.len() > 60 || shared { format!("{gm}, canale {}", p.ch + 1) } else { format!("{nm} ({}), canale {}", gm.to_lowercase(), p.ch + 1) }, notes: n.len() }
         })
         .collect();
     // Il tempo che dura di più
     let mut bpm: Vec<(f64, f64)> = (0..map.len()).map(|i| (map.get(i + 1).map_or(end, |m| m.1) - map[i].1, map[i].2)).collect();
     bpm.sort_by(|a, b| b.0.total_cmp(&a.0));
     let bpm = if fixed.is_some() { 120. } else { (60. / (bpm[0].1 * tpq)) as f32 };
-    Ok(Song { title, artist, voices, guess, lyrics: lines(&syl, &line), bpm, dur: end, notes, ev })
+    Ok(Song { title, artist, voices, guess, harmony, lyrics: lines(&syl, &line), bpm, dur: end, notes, ev })
+}
+
+const HARMONY: [&str; 7] = ["harmon", "armoniz", "vocod", "vocaliz", "controcant", "seconda voce", "2a voce"];
+
+/// Quanto una parte sembra scritta per l'armonizzatore. Da 1 in su è convincente.
+fn rate_harmony(p: Part, n: &[Note], name: &str, mel: &[Note], mute: bool) -> f32 {
+    if p.ch == 9 || n.len() < 6 {
+        return 0.;
+    }
+    let l = name.to_lowercase();
+    let mut s = if HARMONY.iter().any(|k| l.contains(k)) { 2. } else { 0. };
+    // Per tradizione sta sul canale 5, ma lì può esserci anche uno strumento qualsiasi: servono altri indizi
+    if p.ch != 4 {
+        return s;
+    }
+    s += 0.3;
+    if mute {
+        s += 1.;
+    }
+    let mut k: Vec<u8> = n.iter().map(|n| n.key).collect();
+    k.sort_unstable();
+    if mel.is_empty() || k[k.len() / 2] < 45 {
+        return s;
+    }
+    // È una linea a sé: non deve somigliare alla melodia, ma sta dove si canta.
+    // Uno strumento qualsiasi suona anche nell'introduzione e negli intermezzi
+    let (mut with, mut all) = (0f64, 0f64);
+    let mut phrases: Vec<(f64, f64)> = vec![];
+    for m in mel {
+        match phrases.last_mut() {
+            Some(f) if m.a - f.1 < 4. => f.1 = f.1.max(m.b),
+            _ => phrases.push((m.a, m.b)),
+        }
+    }
+    for h in n {
+        all += h.b - h.a;
+        with += phrases.iter().map(|f| (h.b.min(f.1 + 2.) - h.a.max(f.0 - 1.)).max(0.)).sum::<f64>();
+    }
+    if with / all.max(0.01) > 0.9 { s + 1. } else { s }
 }
 
 /// Quanto una parte somiglia alla melodia cantata.
@@ -221,7 +271,7 @@ fn rate(p: Part, n: &[Note], name: &str, on: &[f64]) -> f32 {
     }
     let l = name.to_lowercase();
     let mut s = 0.;
-    if ["melod", "vocal", "voce", "voice", "lead", "canto", "vox", "karaoke", "sing"].iter().any(|k| l.contains(k)) && !["back", "cori", "choir", "chorus", "words"].iter().any(|k| l.contains(k)) {
+    if ["melod", "vocal", "voce", "voice", "lead", "canto", "vox", "karaoke", "sing"].iter().any(|k| l.contains(k)) && !["back", "cori", "choir", "chorus", "words"].iter().chain(&HARMONY).any(|k| l.contains(k)) {
         s += 2.;
     }
     // Una voce sola: poche note sovrapposte
@@ -359,7 +409,7 @@ impl Song {
     pub fn render(&self, o: &Opts, up: i32, p: Prog) -> Res<(Stereo, Option<Stereo>, Curve)> {
         let sp = o.speed.clamp(0.4, 2.) as f64;
         let mel = o.melody.filter(|m| self.notes.iter().any(|n| n.0 == *m));
-        let mut base = self.play(&|x| o.keep || Some(x) != mel, up, sp, &super::part(p, 0., 0.75), "Suono la base")?;
+        let mut base = self.play(&|x| if Some(x) == mel { o.keep } else { o.keep_harmony || Some(x) != o.harmony }, up, sp, &super::part(p, 0., 0.75), "Suono la base")?;
         let mut guide = match mel {
             Some(m) => Some(self.play(&|x| x == m, up, sp, &super::part(p, 0.75, 1.), "Suono la melodia")?),
             None => None,
@@ -377,6 +427,35 @@ impl Song {
             level(x, -18.);
         }
         Ok((base, guide, mel.map(|m| self.curve(m, up, sp)).unwrap_or_default()))
+    }
+    /// Il controcanto scritto nel file, una linea per voce dalla più acuta, al massimo tre.
+    pub fn harmony(&self, o: &Opts, up: i32) -> Vec<Curve> {
+        let Some(h) = o.harmony.filter(|h| Some(*h) != o.melody) else { return vec![] };
+        let Some(ns) = self.notes.iter().find(|n| n.0 == h).map(|n| &n.1) else { return vec![] };
+        let sp = o.speed.clamp(0.4, 2.) as f64;
+        let len = ((self.dur / sp + 2.5) / STEP) as usize;
+        let mut on: Vec<Vec<f32>> = vec![vec![]; len];
+        for n in ns {
+            let (a, b) = ((n.a / sp / STEP).round() as usize, ((n.b / sp / STEP).round() as usize).min(len));
+            (a..b).for_each(|i| on[i].push((n.key as i32 + up) as f32));
+        }
+        let mel = o.melody.map(|m| self.curve(m, up, sp)).unwrap_or_default();
+        let mut out = vec![vec![0f32; len]; 4];
+        for (i, k) in on.iter_mut().enumerate() {
+            k.sort_by(|a, b| b.total_cmp(a));
+            k.dedup();
+            k.iter().take(4).enumerate().for_each(|(v, x)| out[v][i] = *x);
+        }
+        // Se una voce ricalca la melodia per intero, la canta già la voce principale.
+        // Un incrocio di passaggio invece resta: la linea non deve saltare
+        out.retain(|v| {
+            let both: Vec<bool> = v.iter().zip(&mel.midi).filter(|x| *x.0 > 0. && *x.1 > 0.).map(|x| (x.0 - x.1).abs() < 0.5).collect();
+            both.is_empty() || both.iter().filter(|x| **x).count() * 10 < both.len() * 8
+        });
+        // Una voce che compare solo per un attimo non merita un canale
+        let used = |v: &Vec<f32>| v.iter().filter(|x| **x > 0.).count();
+        let min = (out.iter().map(used).max().unwrap_or(0) / 12).max(12);
+        out.into_iter().filter(|v| used(v) >= min).take(3).map(|midi| Curve { midi }).collect()
     }
     fn curve(&self, m: Part, up: i32, speed: f64) -> Curve {
         let mut c = vec![0f32; ((self.dur / speed + 2.5) / STEP) as usize];
@@ -469,6 +548,20 @@ pub mod tests {
         assert_eq!(super::super::melody::notes(&c).len(), 12);
         assert!(parse(b"non sono un midi").is_err());
         assert!(parse(&kar()[..60]).is_err() || parse(&kar()[..60]).is_ok(), "non deve bloccarsi");
+    }
+    #[test]
+    fn riconosce_il_controcanto() {
+        let v = |x: &[(f64, f64, u8)]| x.iter().map(|n| Note { a: n.0, b: n.1, key: n.2 }).collect::<Vec<_>>();
+        let mel: Vec<Note> = (0..40).map(|i| Note { a: 20. + i as f64 * 0.5, b: 20.4 + i as f64 * 0.5, key: 67 }).collect();
+        let p = Part { track: 5, ch: 4 };
+        // Ritmo tutto suo, anche nelle pause, ma dentro la strofa
+        let own = v(&[(21.2, 23.1, 60), (23.3, 25.7, 62), (26.1, 28., 64), (29.2, 31.3, 60), (32.2, 34., 59), (39.6, 41., 60)]);
+        assert!(rate_harmony(p, &own, "", &mel, false) >= 1.);
+        // Un tappeto che comincia nell'introduzione è uno strumento
+        let pad: Vec<Note> = (0..20).map(|i| Note { a: i as f64 * 3., b: i as f64 * 3. + 2.9, key: 60 }).collect();
+        assert!(rate_harmony(p, &pad, "", &mel, false) < 1.);
+        assert!(rate_harmony(p, &pad, "Vocoder", &mel, false) >= 1. && rate_harmony(p, &pad, "", &mel, true) >= 1.);
+        assert!(rate_harmony(Part { ch: 6, ..p }, &own, "", &mel, true) < 1.);
     }
     #[test]
     fn altri_modi_di_scrivere_il_testo() {

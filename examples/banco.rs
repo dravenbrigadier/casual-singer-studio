@@ -109,10 +109,12 @@ fn main() -> Res<()> {
         "midi" => {
             let t = std::time::Instant::now();
             let m = midi::parse(&std::fs::read(&a[2]).unwrap())?;
-            println!("{} | {} | {:.1}s {} bpm | melodia {:?}", m.title, m.artist, m.dur, m.bpm, m.guess);
+            println!("{} | {} | {:.1}s {} bpm | melodia {:?} | controcanto {:?}", m.title, m.artist, m.dur, m.bpm, m.guess, m.harmony);
             for v in &m.voices { println!("  {:?} {} {}", v.part, v.name, v.notes); }
             for l in m.lyrics.iter().take(6) { println!("  {:.2} {}", l.start, l.text()); }
-            let (b, g, _) = m.render(&midi::Opts { melody: m.guess, ..Default::default() }, 0, p)?;
+            let o = midi::Opts { melody: m.guess, harmony: m.harmony, ..Default::default() };
+            for l in m.harmony(&o, 0) { println!("  linea: {:?}", melody::notes(&l).iter().map(|n| n.midi as i32).collect::<Vec<_>>()); }
+            let (b, g, _) = m.render(&o, 0, p)?;
             codec::export(Path::new(&a[3]), &b, &Default::default())?;
             println!("resa in {:.1}s, {:.1} LUFS, guida {:?}", t.elapsed().as_secs_f32(), fx::loudness(&b), g.map(|g| fx::loudness(&g)));
         }

@@ -1,5 +1,10 @@
 # Novità
 
+## 0.3.0 (22 dicembre 2026)
+
+- **Controcanto dal MIDI**: la linea scritta per vocoder e armonizzatore, di solito sul canale 5, diventa una seconda voce cantata da te, fino a tre voci. È indipendente dalla melodia, si vede in ocra mentre canti e si regola nella pagina Cori.
+- Le parti del MIDI si scelgono anche per numero di canale.
+
 ## 0.2.0 (22 dicembre 2026)
 
 - **Karaoke MIDI**: file `.mid`, `.kar` e `.rmi`. Il testo arriva dal file, sillaba per sillaba. La melodia si riconosce da sola, o si sceglie, e diventa la guida per punteggio e intonazione. Velocità dal 50 al 150%; il cambio di tonalità risuona il MIDI, senza perdere qualità.

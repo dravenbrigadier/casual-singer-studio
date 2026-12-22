@@ -128,7 +128,7 @@ select{cursor:pointer}
 .voto div span{width:88px}.voto div i{flex:1;height:7px;background:#0002;border-radius:1px;overflow:hidden}.voto div i::after{content:"";display:block;height:100%;width:var(--v);background:var(--inchiostro)}
 
 /* ── cori, timbro, elenchi ── */
-.canali{display:grid;grid-template-columns:repeat(7,minmax(112px,1fr));gap:10px}
+.canali{display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));gap:10px}
 .canale{padding:14px 8px 16px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}
 .canale .tasto{width:100%;min-height:52px;padding:4px 6px;line-height:1.2}
 .elenco{display:flex;flex-direction:column;gap:10px}

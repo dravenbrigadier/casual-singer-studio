@@ -77,6 +77,8 @@ struct Open {
     guide: Option<Arc<Stereo>>,
     /// Melodia originale nella tonalità attuale della base
     melody: Arc<Curve>,
+    /// Controcanto scritto nel MIDI, nella stessa tonalità
+    lines: Vec<Curve>,
     work: Work,
 }
 
@@ -235,7 +237,7 @@ impl Studio {
         if m.dur > 1200. {
             return Err("Il file dura più di 20 minuti: serve una singola canzone.".into());
         }
-        let o: midi::Opts = opt(a, "midi").unwrap_or(midi::Opts { melody: m.guess, ..Default::default() });
+        let o: midi::Opts = opt(a, "midi").unwrap_or(midi::Opts { melody: m.guess, harmony: m.harmony, ..Default::default() });
         let (base, guide, curve) = m.render(&o, 0, &part(p, 0.02, 0.85))?;
         let name = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
         let (mut title, mut artist) = (m.title.clone(), m.artist.clone());
@@ -255,7 +257,9 @@ impl Studio {
         p(0.88, "Cerco la tonalità")?;
         let key = Key { cents: 0., ..melody::key(&base.mono(), guide.is_some().then_some(&curve)) };
         let note = if lyrics.is_empty() { "Nel file MIDI non c'è il testo: puoi incollarlo tu." } else { "" };
-        let song = Song { title, artist, when: project::now(), dur: base.len() as f64 / SR as f64, key, bpm: (m.bpm * sp * 10.).round() / 10., guide: guide.is_some(), midi: Some(o), lyrics, choirs: tune::choirs(), timbre: Timbre { model: String::new(), amount: 0.7 }, ..Default::default() };
+        let mut choirs = tune::choirs();
+        tune::set_written(&mut choirs, m.harmony(&o, 0).len());
+        let song = Song { title, artist, when: project::now(), dur: base.len() as f64 / SR as f64, key, bpm: (m.bpm * sp * 10.).round() / 10., guide: guide.is_some(), midi: Some(o), lyrics, choirs, timbre: Timbre { model: String::new(), amount: 0.7 }, ..Default::default() };
         p(0.93, "Salvo la canzone")?;
         let id = self.store(song, &base, guide.as_ref(), &curve, Some(&data))?;
         Ok(json!({ "id": id, "note": note }))
@@ -310,6 +314,7 @@ impl Studio {
         s.bpm = (s.bpm * o.speed / was.speed * 10.).round() / 10.;
         s.guide = guide.is_some();
         s.dur = base.len() as f64 / SR as f64;
+        tune::set_written(&mut s.choirs, m.harmony(&o, 0).len());
         s.midi = Some(o);
         self.lib().save(&s)?;
         let id = s.id.clone();
@@ -389,7 +394,7 @@ impl Studio {
     }
 
     /// Base e voce originale nella tonalità scelta.
-    fn tracks(&self, s: &Song) -> Res<(Arc<Stereo>, Option<Arc<Stereo>>, Arc<Curve>)> {
+    fn tracks(&self, s: &Song) -> Res<(Arc<Stereo>, Option<Arc<Stereo>>, Arc<Curve>, Vec<Curve>)> {
         let d = self.lib().dir(&s.id)?;
         let get = |n: &str| -> Res<Stereo> {
             if s.transpose == 0 {
@@ -416,7 +421,11 @@ impl Studio {
         let base = get("base")?;
         let guide = if s.guide { Some(Arc::new(get("guida")?)) } else { None };
         let c: Vec<f32> = std::fs::read(d.join("melodia.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Ok((Arc::new(base), guide, Arc::new(lifted(&Curve { midi: c }, s.transpose))))
+        let lines = match &s.midi {
+            Some(o) if o.harmony.is_some() => midi::parse(&std::fs::read(d.join("brano.mid")).ctx("Manca il file MIDI della canzone")?)?.harmony(o, s.transpose),
+            _ => vec![],
+        };
+        Ok((Arc::new(base), guide, Arc::new(lifted(&Curve { midi: c }, s.transpose)), lines))
     }
     fn open_song(&self, id: &str) -> Res<Value> {
         if self.audio.recording() {
@@ -424,8 +433,8 @@ impl Studio {
         }
         let song = self.lib().open(id)?;
         self.audio.pause();
-        let (base, guide, melody) = self.tracks(&song)?;
-        *lock(&self.open) = Some(Open { song, base, guide, melody, work: Work::default() });
+        let (base, guide, melody, lines) = self.tracks(&song)?;
+        *lock(&self.open) = Some(Open { song, base, guide, melody, lines, work: Work::default() });
         self.load_deck();
         self.audio.seek(0.);
         self.view()
@@ -449,7 +458,7 @@ impl Studio {
         let ready = w.voice.is_some();
         Ok(json!({
             "song": s, "keyName": k.name(), "origKey": s.key.name(),
-            "melody": round(&o.melody), "guideNotes": melody::notes(&o.melody), "phrases": melody::phrases(&o.melody, 0.35),
+            "melody": round(&o.melody), "guideNotes": melody::notes(&o.melody), "lines": o.lines.iter().map(melody::notes).collect::<Vec<_>>(), "phrases": melody::phrases(&o.melody, 0.35),
             "peaks": peaks(&o.base.mono(), cols),
             "guidePeaks": o.guide.as_ref().map(|g| peaks(&g.mono(), cols)),
             "voice": ready.then(|| json!({ "peaks": peaks(&w.tuned.1, cols), "curve": round(&w.curve.1), "sung": round(&w.sung), "notes": w.notes })),
@@ -637,7 +646,14 @@ impl Studio {
         for (i, ch) in on.iter().enumerate() {
             p(0.86 + 0.06 * i as f32 / on.len() as f32, "Aggiungo i cori")?;
             if w.parts.get(&ch.kind).is_none_or(|x| x.0 != k) {
-                w.parts.insert(ch.kind.clone(), (k.clone(), Arc::new(tune::harmony(&w.tuned.1, &w.sung, &sung, &key, &ch.kind))));
+                let y = match ch.kind.strip_prefix("midi").and_then(|v| v.parse::<usize>().ok()) {
+                    Some(v) => match o.lines.get(v.wrapping_sub(1)) {
+                        Some(l) => tune::written(&w.tuned.1, &w.sung, &sung, l, tune::octave(&sung, if s.guide { &o.melody } else { l }), &ch.kind),
+                        None => continue,
+                    },
+                    None => tune::harmony(&w.tuned.1, &w.sung, &sung, &key, &ch.kind),
+                };
+                w.parts.insert(ch.kind.clone(), (k.clone(), Arc::new(y)));
             }
         }
         p(0.93, "Rifinisco il suono")?;
@@ -777,12 +793,12 @@ impl Studio {
             }
             "midi_info" => {
                 let m = midi::parse(&std::fs::read(s("path")?).ctx("Il file non si apre")?)?;
-                Ok(json!({ "voices": m.voices, "guess": m.guess, "lyrics": m.lyrics.len(), "dur": m.dur, "title": m.title }))
+                Ok(json!({ "voices": m.voices, "guess": m.guess, "harmony": m.harmony, "lyrics": m.lyrics.len(), "dur": m.dur, "title": m.title }))
             }
             "midi_now" => {
                 let o = self.snapshot()?;
                 let m = midi::parse(&std::fs::read(self.lib().dir(&o.song.id)?.join("brano.mid")).ctx("Manca il file MIDI della canzone")?)?;
-                Ok(json!({ "voices": m.voices, "guess": m.guess, "opts": o.song.midi }))
+                Ok(json!({ "voices": m.voices, "guess": m.guess, "harmony": m.harmony, "opts": o.song.midi }))
             }
             "midi_set" => {
                 let o: midi::Opts = arg(&a, "midi")?;
@@ -989,8 +1005,8 @@ impl Studio {
                     me.audio.pause();
                     let mut o = me.snapshot()?;
                     o.song.transpose = n;
-                    let (b, g, c) = me.tracks(&o.song)?;
-                    me.edit(|o| { o.song.transpose = n; (o.base, o.guide, o.melody) = (b, g, c); Ok(()) })?;
+                    let (b, g, c, l) = me.tracks(&o.song)?;
+                    me.edit(|o| { o.song.transpose = n; (o.base, o.guide, o.melody, o.lines) = (b, g, c, l); Ok(()) })?;
                     me.load_deck();
                     me.render(&part(p, 0.6, 1.))?;
                     Ok(json!({}))

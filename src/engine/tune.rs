@@ -285,7 +285,7 @@ pub fn shift(x: &[f32], c: &Curve, s: &[f32], formant: f32) -> Vec<f32> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Choir {
-    /// "terza+", "terza-", "quinta+", "sesta-", "ottava+", "ottava-", "doppia"
+    /// "midi1".."midi3" (controcanto scritto nel MIDI), "terza+", "terza-", "quinta+", "sesta-", "ottava+", "ottava-", "doppia"
     pub kind: String,
     pub on: bool,
     pub gain: f32,
@@ -299,6 +299,107 @@ impl Default for Choir {
 }
 pub fn choirs() -> Vec<Choir> {
     [("terza+", 0.45, 0.45), ("terza-", 0.45, -0.45), ("quinta+", 0.35, 0.7), ("sesta-", 0.35, -0.7), ("ottava+", 0.25, 0.2), ("ottava-", 0.4, -0.2), ("doppia", 0.5, 0.8)].iter().map(|(k, g, p)| Choir { kind: (*k).into(), on: false, gain: *g, pan: *p }).collect()
+}
+
+/// Aggiunge o toglie i canali del controcanto scritto nel MIDI, conservando le regolazioni.
+pub fn set_written(v: &mut Vec<Choir>, n: usize) {
+    let old: Vec<Choir> = v.iter().filter(|c| c.kind.starts_with("midi")).cloned().collect();
+    v.retain(|c| !c.kind.starts_with("midi"));
+    for (i, (gain, pan)) in [(0.5, 0.4), (0.5, -0.4), (0.4, 0.7)].into_iter().take(n).enumerate() {
+        let kind = format!("midi{}", i + 1);
+        let c = old.iter().find(|c| c.kind == kind).cloned().unwrap_or(Choir { kind, on: true, gain, pan });
+        v.insert(i, c);
+    }
+}
+
+/// Canta la voce (già intonata) sulla linea scritta nel MIDI, e tace dove la linea tace.
+/// `oct`: di quante ottave chi canta sta sopra o sotto la melodia.
+pub fn written(x: &[f32], c: &Curve, notes: &[Note], line: &Curve, oct: i32, kind: &str) -> Vec<f32> {
+    const SHORT: usize = 7; // circa un decimo di secondo
+    let len = c.midi.len();
+    let (mut s, mut on, mut note) = (vec![0f32; len], vec![false; len], vec![false; len]);
+    let mut rng = kind.bytes().fold(11u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let mut rnd = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng as f32 / u32::MAX as f32 * 2. - 1.
+    };
+    for n in notes {
+        let (a, b) = ((n.start / STEP).round() as usize, ((n.end / STEP).round() as usize).min(len));
+        if a >= b {
+            continue;
+        }
+        note[a..b].fill(true);
+        // Tratti di linea durante questa nota: (nota, quadri)
+        let mut runs: Vec<(f32, usize)> = vec![];
+        for i in a..b {
+            let h = line.midi.get(i).copied().unwrap_or(0.);
+            match runs.last_mut() {
+                Some(r) if r.0 == h => r.1 += 1,
+                _ => runs.push((h, 1)),
+            }
+        }
+        let full: usize = runs.iter().filter(|r| r.0 > 0.).map(|r| r.1).sum();
+        if full < SHORT.min(b - a) {
+            continue;
+        }
+        // Chi canta non è mai preciso al centesimo: i ritagli si uniscono al tratto vicino
+        while runs.len() > 1 {
+            let Some(i) = (0..runs.len()).filter(|i| runs[*i].1 < SHORT || (runs[*i].0 == 0. && full * 5 >= (b - a) * 2)).min_by_key(|i| runs[*i].1) else { break };
+            let near = match (i.checked_sub(1), (i + 1 < runs.len()).then_some(i + 1)) {
+                (Some(p), Some(q)) => if runs[p].1 >= runs[q].1 { p } else { q },
+                (p, q) => p.or(q).unwrap_or(0),
+            };
+            runs[near].1 += runs[i].1;
+            runs.remove(i);
+            runs.dedup_by(|b, a| a.0 == b.0 && { a.1 += b.1; true });
+        }
+        let off = 0.07 * rnd();
+        let mut i = a;
+        for (h, k) in runs {
+            if h > 0. {
+                let mut d = h + 12. * oct as f32 - n.to;
+                while d > 12.5 { d -= 12. }
+                while d < -12.5 { d += 12. }
+                s[i..i + k].fill(d + off);
+                on[i..i + k].fill(true);
+            }
+            i += k;
+        }
+        // Passaggio morbido quando la linea si muove sotto una nota tenuta
+        let src = s[a..b].to_vec();
+        for i in a..b {
+            if on[i] {
+                let v: Vec<f32> = (i.saturating_sub(2).max(a)..(i + 3).min(b)).filter(|j| on[*j]).map(|j| src[j - a]).collect();
+                s[i] = v.iter().sum::<f32>() / v.len() as f32;
+            }
+        }
+    }
+    let ph = rnd() * 3.;
+    s.iter_mut().enumerate().for_each(|(i, v)| *v += 0.05 * (i as f32 * 0.021 + ph).sin());
+    let mut used: Vec<f32> = s.iter().zip(&on).filter(|x| *x.1).map(|x| *x.0).collect();
+    let form = if used.is_empty() || super::dsp::median(&mut used) >= 0. { 1.03 } else { 0.97 };
+    let y = shift(x, c, &s, form);
+    // Le consonanti attorno a una nota le appartengono, purché non siano dentro un'altra nota
+    const EDGE: usize = 9;
+    let open: Vec<bool> = (0..len).map(|i| on[i] || (!note[i] && on[i.saturating_sub(EDGE)..(i + EDGE + 1).min(len)].iter().any(|v| *v))).collect();
+    let mut g: Vec<f32> = (0..x.len()).map(|i| open.get((i as f64 / SR as f64 / STEP) as usize).is_some_and(|v| *v) as u8 as f32).collect();
+    let k = 1. - (-1. / (0.008 * SR as f32)).exp();
+    for dir in 0..2 {
+        let mut e = 0f32;
+        for i in 0..g.len() {
+            let i = if dir == 0 { i } else { g.len() - 1 - i };
+            e += k * (g[i] - e);
+            g[i] = e;
+        }
+    }
+    let d = (SR as f32 * (0.016 + 0.008 * rnd())) as usize;
+    let mut o = vec![0.; x.len()];
+    for i in d..x.len() {
+        o[i] = y[i - d] * g[i - d];
+    }
+    o
 }
 
 /// Canta la voce (già intonata) su un'altra linea. Ogni voce ha piccole imprecisioni sue.
@@ -432,6 +533,25 @@ mod tests {
         let v: Vec<f32> = (10..80).map(|i| pitch_at(&y, i as f64 * 0.02)).collect();
         let sd = (v.iter().map(|p| (p - 60.).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
         assert!(sd < 0.12, "voce piatta {sd}");
+    }
+    #[test]
+    fn canta_la_linea_scritta() {
+        // Una nota lunga: sotto, la linea sale da mi a fa; poi una seconda nota senza controcanto
+        let x = vowel(|t| if t < 2. { 60. } else { 62. }, 3.);
+        let c = Curve { midi: (0..188).map(|i| if i < 125 { 60. } else { 62. }).collect() };
+        let n = vec![Note { start: 0., end: 2., midi: 60., to: 60., edited: false }, Note { start: 2., end: 3., midi: 62., to: 62., edited: false }];
+        // La linea è scritta un'ottava sopra, come la melodia, e sfora un po' nella nota dopo
+        let l = Curve { midi: (0..188).map(|i| if i < 62 { 76. } else if i < 129 { 77. } else { 0. }).collect() };
+        let y = written(&x, &c, &n, &l, -1, "midi1");
+        assert!((pitch_at(&y, 0.5) - 64.).abs() < 0.2 && (pitch_at(&y, 1.5) - 65.).abs() < 0.2, "{} {}", pitch_at(&y, 0.5), pitch_at(&y, 1.5));
+        assert!(rms(&y[SR * 22 / 10..SR * 29 / 10]) < 0.01 * rms(&y[SR / 2..SR]), "deve tacere");
+        let mut v = choirs();
+        set_written(&mut v, 2);
+        v[1].on = false;
+        set_written(&mut v, 3);
+        assert_eq!(v.iter().map(|c| c.on as u8).sum::<u8>(), 2);
+        set_written(&mut v, 0);
+        assert_eq!(v.len(), 7);
     }
     #[test]
     fn segue_la_melodia_un_ottava_sotto() {
