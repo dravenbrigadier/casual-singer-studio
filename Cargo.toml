@@ -1,0 +1,59 @@
+[package]
+name = "casual-singer-studio"
+version = "0.1.0"
+description = "Casual Singer Studio - cantare su una base e rifinire la voce con l'IA locale"
+authors = ["Stefano Alessandri"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "singer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "CasualSingerStudio"
+path = "src/main.rs"
+
+[features]
+default = ["app"]
+app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-build"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [], optional = true }
+
+[dependencies]
+# "custom-protocol": anche un semplice `cargo build --release` incorpora l'interfaccia.
+tauri = { version = "2", features = ["custom-protocol"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# load-dynamic: onnxruntime.dll sta accanto al programma, con DirectML per la scheda video
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "directml", "api-20"] }
+ndarray = "0.17"
+realfft = "3.5"
+symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4", "alac", "flac", "vorbis", "ogg", "wav", "pcm", "aiff", "mkv"] }
+cpal = "0.16"
+rtrb = "0.3"
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+sha2 = "0.11.3"
+mp3lame-encoder = "0.2"
+flacenc = "0.5"
+bzip2-rs = "0.1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+signalsmith-stretch = "0.1"
+rayon = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 2
+debug = 1

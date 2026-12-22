@@ -1,0 +1,16 @@
+# Novità
+
+## 0.1.0 (22 dicembre 2026)
+
+Prima versione.
+
+- **Canzoni**: toglie la voce da un brano (MP3, M4A, FLAC, WAV, AIFF, OGG) con una o due reti neurali, oppure conserva i cori; accetta anche basi già pronte. Riconosce tonalità, accordatura e tempo.
+- **Testo a tempo**: trascrizione con Whisper, testo incollato e allineato, file LRC, correzione riga per riga.
+- **Registrazione in cuffia**: allineata alla base con gli istanti reali di uscita e ingresso, misura del ritardo della cuffia, conteggio, ritorno della voce, melodia da seguire e nota cantata in tempo reale.
+- **Punteggio** su intonazione, tempo e note cantate, frase per frase. Unione automatica delle frasi migliori di più riprese.
+- **Intonazione**: segue la melodia originale, la tonalità o i semitoni; conserva timbro e vibrato; ogni nota si può spostare a mano. La base si alza o si abbassa fino a sei semitoni.
+- **Cori**: sette voci aggiunte dentro la tonalità.
+- **Timbro**: modello RVC della propria voce, con componente facoltativo.
+- **Mix**: pulizia, eco della stanza, equilibrio, dinamica, ambiente, master a volume calibrato. «Ottimizza tutto» sceglie le regolazioni ascoltando la ripresa.
+- **Esportazione** in MP3 a 320 kbit/s, FLAC e WAV.
+- **Installer** senza permessi di amministratore e aggiornamento dalle Release di GitHub.

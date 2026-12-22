@@ -1,0 +1,1107 @@
+//! Regia: canzoni, riprese, lavorazione e comandi dell'interfaccia.
+use super::{
+    audio::{self, Audio, Deck},
+    codec::{self, Tags},
+    denoise,
+    dsp::{peaks, undb, Stereo},
+    fx::{self, Mix},
+    lyrics::{self, Whisper},
+    melody::{self, Key, Note},
+    models, onnx, part,
+    pitch::{self, Curve},
+    project::{self, Library, Song, Take, Timbre},
+    score,
+    separate::{self, Mdx},
+    tune::{self, Choir, Tune},
+    update, voice, Ctx, Prog, Res, Ui, SR, STOP,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const HQ3: Mdx = Mdx { n_fft: 6144, dim_f: 3072, dim_t: 256, gain: 1.022 };
+const VOC: Mdx = Mdx { n_fft: 7680, dim_f: 3072, dim_t: 256, gain: 1.021 };
+const KARA: Mdx = Mdx { n_fft: 5120, dim_f: 2048, dim_t: 256, gain: 1.065 };
+const ECO: Mdx = Mdx { n_fft: 6144, dim_f: 3072, dim_t: 512, gain: 1.035 };
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub out: String,
+    pub mic: String,
+    /// Ritardo misurato per ogni coppia cuffie/microfono, in millisecondi
+    pub delay: HashMap<String, f32>,
+    pub gpu: bool,
+    pub library: String,
+    pub count: u32,
+    pub auto_update: bool,
+    pub last_check: u64,
+    pub last_version: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new() }
+    }
+}
+impl Settings {
+    fn pair(&self) -> String {
+        format!("{} | {}", self.out, self.mic)
+    }
+    fn lag(&self) -> f32 {
+        self.delay.get(&self.pair()).copied().unwrap_or(0.)
+    }
+}
+
+type Buf = Arc<Vec<f32>>;
+/// Risultati intermedi, con la chiave delle regolazioni che li hanno prodotti.
+#[derive(Default, Clone)]
+struct Work {
+    raw: (String, Buf),
+    clean: (String, Buf),
+    timbre: (String, Buf),
+    curve: (String, Arc<Curve>),
+    notes: Vec<Note>,
+    tuned: (String, Buf),
+    sung: Arc<Curve>,
+    parts: HashMap<String, (String, Buf)>,
+    voice: Option<Arc<Stereo>>,
+    choir: Option<Arc<Stereo>>,
+}
+#[derive(Clone)]
+struct Open {
+    song: Song,
+    base: Arc<Stereo>,
+    guide: Option<Arc<Stereo>>,
+    /// Melodia originale nella tonalità attuale della base
+    melody: Arc<Curve>,
+    work: Work,
+}
+
+pub struct Studio {
+    ui: Arc<dyn Ui>,
+    conf: PathBuf,
+    models: PathBuf,
+    update_dir: PathBuf,
+    set: Mutex<Settings>,
+    lib: Mutex<PathBuf>,
+    pub audio: Audio,
+    voice: voice::Voice,
+    open: Mutex<Option<Open>>,
+    busy: AtomicBool,
+    stop: AtomicBool,
+    rec: Mutex<Option<String>>,
+}
+
+fn arg<T: DeserializeOwned>(a: &Value, k: &str) -> Res<T> {
+    serde_json::from_value(a[k].clone()).map_err(|e| format!("Dato non valido ({k}): {e}"))
+}
+fn opt<T: DeserializeOwned>(a: &Value, k: &str) -> Option<T> {
+    serde_json::from_value(a[k].clone()).ok()
+}
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Un lavoro interrotto da un errore interno non deve bloccare il programma
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn round(c: &Curve) -> Vec<f32> {
+    c.midi.iter().map(|m| (m * 100.).round() / 100.).collect()
+}
+fn lifted(c: &Curve, n: i32) -> Curve {
+    Curve { midi: c.midi.iter().map(|m| if *m > 0. { m + n as f32 } else { 0. }).collect() }
+}
+fn moved(k: Key, n: i32) -> Key {
+    Key { tonic: (k.tonic as i32 + n).rem_euclid(12) as u8, ..k }
+}
+
+/// Alza o abbassa la base di `n` semitoni senza cambiarne la durata.
+pub fn transpose(s: &Stereo, n: i32) -> Stereo {
+    if n == 0 || s.is_empty() {
+        return s.clone();
+    }
+    let mut st = signalsmith_stretch::Stretch::preset_default(2, SR as u32);
+    st.set_transpose_factor_semitones(n as f32, Some(8000. / SR as f32));
+    let x: Vec<f32> = s.l.iter().zip(&s.r).flat_map(|(a, b)| [*a, *b]).collect();
+    let mut y = vec![0f32; x.len()];
+    if !st.exact(&x, &mut y) {
+        return s.clone();
+    }
+    let (l, r) = y.chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+    Stereo::new(l, r)
+}
+
+impl Studio {
+    /// `conf`: impostazioni; `local`: modelli e componenti; `music`: cartella predefinita delle canzoni.
+    pub fn new(ui: Arc<dyn Ui>, conf: PathBuf, local: PathBuf, music: PathBuf) -> Arc<Studio> {
+        let _ = std::fs::create_dir_all(&conf);
+        let _ = std::fs::create_dir_all(&local);
+        let set: Settings = std::fs::read(conf.join("impostazioni.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        onnx::setup(local.join("scheda-video.json"), set.gpu);
+        let lib = if set.library.is_empty() { music } else { set.library.clone().into() };
+        update::clean(&local.join("aggiornamento"));
+        Arc::new(Studio {
+            audio: Audio::new(ui.clone()),
+            ui,
+            models: local.join("modelli"),
+            update_dir: local.join("aggiornamento"),
+            voice: voice::Voice { dir: local.join("voce") },
+            conf,
+            set: Mutex::new(set),
+            lib: Mutex::new(lib),
+            open: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            rec: Mutex::new(None),
+        })
+    }
+    fn lib(&self) -> Library {
+        Library { root: lock(&self.lib).clone() }
+    }
+    fn save_set(&self, f: impl FnOnce(&mut Settings)) -> Res<()> {
+        let mut s = lock(&self.set);
+        f(&mut s);
+        let b = serde_json::to_vec_pretty(&*s).ctx("Impostazioni")?;
+        codec::write_atomic(&self.conf.join("impostazioni.json"), |w| std::io::Write::write_all(w, &b))
+    }
+    fn snapshot(&self) -> Res<Open> {
+        lock(&self.open).clone().ok_or_else(|| "Apri prima una canzone.".into())
+    }
+    /// Modifica la canzone aperta e la salva.
+    fn edit<T>(&self, f: impl FnOnce(&mut Open) -> Res<T>) -> Res<T> {
+        let mut g = lock(&self.open);
+        let o = g.as_mut().ok_or("Apri prima una canzone.")?;
+        let r = f(o)?;
+        self.lib().save(&o.song)?;
+        Ok(r)
+    }
+
+    /// Avvia un lavoro lungo; uno alla volta.
+    fn job(self: &Arc<Self>, kind: &str, f: impl FnOnce(&Arc<Studio>, Prog) -> Res<Value> + Send + 'static) -> Res<Value> {
+        if self.busy.swap(true, Relaxed) {
+            return Err("C'è già un lavoro in corso: aspetta che finisca, oppure annullalo.".into());
+        }
+        self.stop.store(false, Relaxed);
+        let (me, kind) = (self.clone(), kind.to_string());
+        std::thread::spawn(move || {
+            let last = Mutex::new((std::time::Instant::now(), String::new()));
+            let (m, k) = (me.clone(), kind.clone());
+            let p = move |f: f32, s: &str| -> Res<()> {
+                if m.stop.load(Relaxed) {
+                    return Err(STOP.into());
+                }
+                let mut l = lock(&last);
+                if l.0.elapsed().as_millis() > 90 || l.1 != s {
+                    *l = (std::time::Instant::now(), s.to_string());
+                    m.ui.emit("job", json!({ "kind": k, "f": f, "text": s }));
+                }
+                Ok(())
+            };
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&me, &p))).unwrap_or_else(|_| Err("Errore interno: il lavoro si è fermato. Le riprese sono al sicuro.".into()));
+            me.busy.store(false, Relaxed);
+            me.ui.emit("job-end", match r {
+                Ok(v) => json!({ "kind": kind, "ok": true, "data": v }),
+                Err(e) => json!({ "kind": kind, "ok": false, "stopped": e == STOP, "error": e }),
+            });
+        });
+        Ok(json!(true))
+    }
+
+    // ───────────────────────────── canzoni ─────────────────────────────
+
+    fn import(&self, path: &Path, a: &Value, p: Prog) -> Res<Value> {
+        p(0., "Leggo la canzone")?;
+        let (x, tags) = codec::decode(path)?;
+        if x.len() > SR * 60 * 20 {
+            return Err("Il file dura più di 20 minuti: serve una singola canzone.".into());
+        }
+        let name = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
+        let ready = opt::<String>(a, "mode").as_deref() == Some("base");
+        let (mut title, mut artist) = (tags.title.trim().to_string(), tags.artist.trim().to_string());
+        if title.is_empty() {
+            match name.split_once(" - ") {
+                Some((b, t)) => (artist, title) = (b.trim().into(), t.trim().into()),
+                None => title = name.trim().into(),
+            }
+        }
+        let high = opt(a, "high").unwrap_or(true);
+        let choirs = opt(a, "choirs").unwrap_or(false);
+        let (base, guide) = if ready {
+            (x, None)
+        } else {
+            let q = part(p, 0.02, 0.72);
+            let base = if choirs {
+                let net = onnx::Net::load(&models::want(&self.models, "cori")?)?;
+                separate::run(&net, KARA, &x, high, &q, "Tolgo la voce principale")?
+            } else {
+                let net = onnx::Net::load(&models::want(&self.models, "base")?)?;
+                let b = separate::run(&net, HQ3, &x, false, &part(&q, 0., if high { 0.5 } else { 1. }), "Tolgo la voce")?;
+                if high {
+                    let net = onnx::Net::load(&models::want(&self.models, "voce")?)?;
+                    let v = separate::run(&net, VOC, &x, false, &part(&q, 0.5, 1.), "Isolo la voce originale")?;
+                    let mut m = separate::minus(&x, &v);
+                    m.add(&b, 1.);
+                    m.gain(0.5);
+                    m
+                } else {
+                    b
+                }
+            };
+            let g = separate::minus(&x, &base);
+            (base, Some(g))
+        };
+        p(0.73, "Ascolto la melodia")?;
+        let gm = guide.as_ref().map(|g| g.mono());
+        let curve = match &gm {
+            Some(g) => pitch::detect(g)?,
+            None => Curve::default(),
+        };
+        let bm = base.mono();
+        p(0.77, "Cerco tonalità e tempo")?;
+        let key = melody::key(&bm, gm.is_some().then_some(&curve));
+        let bpm = melody::tempo(&bm);
+        let mut song = Song { title, artist, when: project::now(), dur: base.len() as f64 / SR as f64, key, bpm: (bpm * 10.).round() / 10., guide: guide.is_some(), choirs: tune::choirs(), timbre: Timbre { model: String::new(), amount: 0.7 }, ..Default::default() };
+        // Se manca il modello, o non riesce, la canzone si importa lo stesso
+        let mut note = String::new();
+        if let (Some(g), true) = (&gm, opt(a, "lyrics").unwrap_or(true)) {
+            if let Some(d) = models::path(&self.models, "testo") {
+                let r = Whisper::load(&d).and_then(|mut w| w.song(g, &curve, opt::<String>(a, "lang").as_deref(), &part(p, 0.79, 0.95)));
+                match r {
+                    Ok((l, t)) => (song.lang, song.lyrics) = (l, t),
+                    Err(e) if e == STOP => return Err(e),
+                    Err(e) => note = e,
+                }
+            }
+        }
+        p(0.95, "Salvo la canzone")?;
+        let lib = self.lib();
+        let (id, dir) = lib.create(&song.title, &song.artist)?;
+        song.id = id.clone();
+        let r = (|| {
+            codec::keep(&dir.join("base.flac"), &base)?;
+            if let Some(g) = &guide {
+                codec::keep(&dir.join("guida.flac"), g)?;
+                let j = serde_json::to_vec(&round(&curve)).ctx("Melodia")?;
+                codec::write_atomic(&dir.join("melodia.json"), |w| std::io::Write::write_all(w, &j))?;
+            }
+            lib.save(&song)
+        })();
+        if let Err(e) = r {
+            let _ = lib.save(&song);
+            let _ = lib.delete(&id);
+            return Err(e);
+        }
+        Ok(json!({ "id": id, "note": note }))
+    }
+
+    /// Base e voce originale nella tonalità scelta.
+    fn tracks(&self, s: &Song) -> Res<(Arc<Stereo>, Option<Arc<Stereo>>, Arc<Curve>)> {
+        let d = self.lib().dir(&s.id)?;
+        let get = |n: &str| -> Res<Stereo> {
+            if s.transpose == 0 {
+                return project::read(&d.join(format!("{n}.flac")));
+            }
+            let f = d.join(format!("{n} {:+}.flac", s.transpose));
+            if f.is_file() {
+                return project::read(&f);
+            }
+            let y = transpose(&project::read(&d.join(format!("{n}.flac")))?, s.transpose);
+            codec::keep(&f, &y)?;
+            Ok(y)
+        };
+        let base = get("base")?;
+        let guide = if s.guide { Some(Arc::new(get("guida")?)) } else { None };
+        let c: Vec<f32> = std::fs::read(d.join("melodia.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Ok((Arc::new(base), guide, Arc::new(lifted(&Curve { midi: c }, s.transpose))))
+    }
+    fn open_song(&self, id: &str) -> Res<Value> {
+        if self.audio.recording() {
+            return Err("Ferma prima la registrazione.".into());
+        }
+        let song = self.lib().open(id)?;
+        self.audio.pause();
+        let (base, guide, melody) = self.tracks(&song)?;
+        *lock(&self.open) = Some(Open { song, base, guide, melody, work: Work::default() });
+        self.load_deck();
+        self.audio.seek(0.);
+        self.view()
+    }
+    fn load_deck(&self) {
+        if let Some(o) = lock(&self.open).as_ref() {
+            self.audio.load(Deck { t: [Some(o.base.clone()), o.guide.clone(), o.work.voice.clone(), o.work.choir.clone()] });
+            let m = &o.song.mix;
+            for (i, g) in [(0, m.base_db), (2, m.voice_db), (3, m.choir_db)] {
+                self.audio.gain(i, if g <= -40. { 0. } else { undb(g) });
+            }
+        }
+    }
+    /// Tutto quello che serve all'interfaccia per disegnare la canzone.
+    pub fn view(&self) -> Res<Value> {
+        let o = self.snapshot()?;
+        let s = &o.song;
+        let k = moved(s.key, s.transpose);
+        let cols = 1600;
+        let w = &o.work;
+        let ready = w.voice.is_some();
+        Ok(json!({
+            "song": s, "keyName": k.name(), "origKey": s.key.name(),
+            "melody": round(&o.melody), "guideNotes": melody::notes(&o.melody), "phrases": melody::phrases(&o.melody, 0.35),
+            "peaks": peaks(&o.base.mono(), cols),
+            "guidePeaks": o.guide.as_ref().map(|g| peaks(&g.mono(), cols)),
+            "voice": ready.then(|| json!({ "peaks": peaks(&w.tuned.1, cols), "curve": round(&w.curve.1), "sung": round(&w.sung), "notes": w.notes })),
+        }))
+    }
+
+    // ───────────────────────────── registrazione ─────────────────────────────
+
+    fn wake(&self, mic: bool) -> Res<()> {
+        let s = lock(&self.set).clone();
+        self.audio.output(&s.out)?;
+        if mic {
+            self.audio.input(Some(&s.mic))?;
+        }
+        Ok(())
+    }
+    fn rec_stop(self: &Arc<Self>) -> Res<Value> {
+        let mode = lock(&self.rec).take().ok_or("Nessuna registrazione in corso.")?;
+        let t = self.audio.stop_record();
+        self.load_deck();
+        let t = t?;
+        if let Some(name) = mode.strip_prefix("voce:") {
+            let secs = self.voice.add(name, &t.voice)?;
+            return Ok(json!({ "secs": secs }));
+        }
+        let lag = lock(&self.set).lag() as f64 / 1000.;
+        let o = self.snapshot()?;
+        let id = o.song.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        let at = t.at - lag;
+        // Volume pieno: 16 bit bastano anche se il microfono era basso
+        let mut x = t.voice;
+        let pk = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        x.iter_mut().for_each(|v| *v *= 0.9 / pk.max(1e-4));
+        let len = x.len() as f64 / SR as f64;
+        // La ripresa si salva subito, prima di qualsiasi elaborazione
+        codec::keep(&self.lib().take_path(&o.song.id, id)?, &Stereo::from_mono(&x))?;
+        self.edit(|o| {
+            o.song.takes.push(Take { id, name: format!("Ripresa {id}"), when: project::now(), at, len, transpose: o.song.transpose, clipped: t.clipped, ..Default::default() });
+            o.song.active = id;
+            Ok(())
+        })?;
+        let glitch = t.glitch;
+        self.job("ripresa", move |me, p| me.finish(true, p).map(|mut v| { v["glitch"] = json!(glitch); v }))
+    }
+    /// Voce della ripresa, lunga quanto il brano e in sincrono con la base.
+    fn aligned(&self, song: &Song, t: &Take, n: usize) -> Res<Vec<f32>> {
+        let x = project::read(&self.lib().take_path(&song.id, t.id)?)?.l;
+        let at = ((t.at - t.nudge as f64 / 1000.) * SR as f64).round() as i64;
+        Ok((0..n as i64).map(|i| usize::try_from(i - at).ok().and_then(|k| x.get(k)).copied().unwrap_or(0.)).collect())
+    }
+    /// Analizza la ripresa attiva, la valuta e la lavora. `auto`: sceglie anche le regolazioni.
+    fn finish(&self, auto: bool, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let id = o.song.active;
+        let mut t = o.song.takes.iter().find(|t| t.id == id).cloned().ok_or("Nessuna ripresa da lavorare.")?;
+        p(0.01, "Ascolto la ripresa")?;
+        let mut x = self.aligned(&o.song, &t, o.base.len())?;
+        let mut c = pitch::detect(&x)?;
+        if !c.midi.iter().any(|m| *m > 0.) {
+            return Err("Nella ripresa non sento una voce: controlla il microfono e riprova.".into());
+        }
+        // La melodia di riferimento è quella nella tonalità in cui si è cantato
+        let g = lifted(&o.melody, t.transpose - o.song.transpose);
+        let mut nudged = 0.;
+        if o.song.guide {
+            if auto {
+                let d = score::delay(&c, &g);
+                if (0.02..=0.25).contains(&d.abs()) {
+                    nudged = (d * 1000.).round() as f32;
+                    t.nudge += nudged;
+                    x = self.aligned(&o.song, &t, o.base.len())?;
+                    c = pitch::detect(&x)?;
+                }
+            }
+            let from = t.at - t.nudge as f64 / 1000.;
+            t.score = Some(score::score(&c, &g, (from, from + t.len)));
+        }
+        let mix = auto.then(|| {
+            let old = o.song.mix.clone();
+            let g = o.guide.as_ref().map(|g| g.mono());
+            // Restano le scelte di gusto: fader, ambiente e volume finale
+            Mix { voice_db: old.voice_db, base_db: old.base_db, choir_db: old.choir_db, reverb: old.reverb, space: old.space, echo: old.echo, warm: old.warm, loud: old.loud, ..fx::auto(&x, g.as_deref()) }
+        });
+        self.edit(|o| {
+            if let Some(k) = o.song.takes.iter_mut().find(|k| k.id == id) {
+                k.nudge = t.nudge;
+                k.score = t.score.clone();
+            }
+            if let Some(mut m) = mix {
+                if models::path(&self.models, "eco").is_none() {
+                    m.dereverb = 0.;
+                }
+                o.song.mix = m;
+            }
+            Ok(())
+        })?;
+        self.render(&part(p, 0.08, 1.))?;
+        Ok(json!({ "nudged": nudged, "take": id }))
+    }
+
+    /// Lavora la ripresa attiva, ripetendo solo i passaggi le cui regolazioni sono cambiate.
+    pub fn render(&self, p: Prog) -> Res<()> {
+        let o = self.snapshot()?;
+        let s = &o.song;
+        let Some(t) = s.takes.iter().find(|t| t.id == s.active) else {
+            return self.edit(|o| { o.work = Work::default(); Ok(()) }).map(|_| self.load_deck());
+        };
+        let n = o.base.len();
+        let mut w = o.work.clone();
+        let m = &s.mix;
+        let k = format!("{}|{}|{}|{}", s.id, t.id, t.at, t.nudge);
+        if w.raw.0 != k {
+            w = Work { raw: (k.clone(), Arc::new(self.aligned(s, t, n)?)), ..Default::default() };
+        }
+        let k = format!("{k}|{}|{}", m.denoise, m.dereverb);
+        let kt = if s.timbre.model.is_empty() { k.clone() } else { format!("{k}|{}|{}", s.timbre.model, s.timbre.amount) };
+        // Pulizia e timbro sono i passaggi lenti: il loro risultato resta su disco tra un avvio e l'altro
+        let file = self.lib().take_path(&s.id, t.id)?.with_extension("lavorata.flac");
+        if w.timbre.0 != kt && std::fs::read_to_string(file.with_extension("txt")).is_ok_and(|x| x == kt) {
+            if let Ok(mut y) = project::read(&file) {
+                y.resize(n);
+                w.timbre = (kt.clone(), Arc::new(y.l));
+            }
+        }
+        if w.timbre.0 != kt {
+            if w.clean.0 != k {
+                let mut x = w.raw.1.to_vec();
+                if m.dereverb > 0.01 {
+                    let net = onnx::Net::load(&models::want(&self.models, "eco")?)?;
+                    let r = separate::run(&net, ECO, &Stereo::from_mono(&x), false, &part(p, 0., 0.3), "Tolgo l'eco della stanza")?;
+                    x.iter_mut().zip(&r.l).for_each(|(a, b)| *a -= b * m.dereverb.min(1.));
+                }
+                if m.denoise > 0.01 {
+                    x = denoise::clean(&x, 4. + 30. * m.denoise, &part(p, 0.3, 0.45))?;
+                }
+                w.clean = (k.clone(), Arc::new(x));
+            }
+            let y = if s.timbre.model.is_empty() { w.clean.1.clone() } else { Arc::new(self.voice.convert(&s.timbre.model, &w.clean.1, s.timbre.amount, &part(p, 0.45, 0.8))?) };
+            let _ = std::fs::remove_file(file.with_extension("txt"));
+            if codec::keep(&file, &Stereo::from_mono(&y)).is_ok() {
+                let _ = std::fs::write(file.with_extension("txt"), &kt);
+            }
+            w.timbre = (kt.clone(), y);
+        }
+        let k = kt;
+        let x = w.timbre.1.clone();
+        if w.curve.0 != k {
+            p(0.8, "Cerco le note")?;
+            w.curve = (k.clone(), Arc::new(pitch::detect(&x)?));
+        }
+        let c = w.curve.1.clone();
+        // Note, con le modifiche fatte a mano. Una ripresa in un'altra tonalità segue la base attuale
+        let key = moved(s.key, s.transpose);
+        let mut notes = melody::notes(&c);
+        for e in &t.notes {
+            let mid = 0.5 * (e.start + e.end);
+            if let Some(n) = notes.iter_mut().find(|n| n.start <= mid && mid < n.end) {
+                n.to = e.to;
+                n.edited = true;
+            }
+        }
+        let mut f = s.tune.follow;
+        if !s.guide && f == tune::Follow::Melodia {
+            f = tune::Follow::Scala;
+        }
+        let up = (s.transpose - t.transpose) as f32;
+        if up != 0. {
+            // Prima si sposta tutto nella nuova tonalità, poi si corregge
+            let mut q: Vec<Note> = notes.iter().map(|n| Note { midi: n.midi + up, ..n.clone() }).collect();
+            tune::targets(&mut q, s.guide.then_some(&*o.melody), &key, f);
+            notes.iter_mut().zip(q).filter(|(n, _)| !n.edited).for_each(|(n, q)| n.to = q.to);
+        } else {
+            tune::targets(&mut notes, s.guide.then_some(&*o.melody), &key, f);
+        }
+        let k = format!("{k}|{}|{:?}|{up}|{}", serde_json::to_string(&s.tune).unwrap_or_default(), key, notes.iter().map(|n| format!("{:.2}", n.to)).collect::<String>());
+        if w.tuned.0 != k {
+            p(0.83, "Metto a posto l'intonazione")?;
+            let sh = if s.tune.on { tune::shifts(&c, &notes, &s.tune) } else { vec![up; c.midi.len()] };
+            w.sung = Arc::new(Curve { midi: c.midi.iter().zip(&sh).map(|(m, d)| if *m > 0. { m + d } else { 0. }).collect() });
+            w.tuned = (k.clone(), if s.tune.on || up != 0. { Arc::new(tune::shift(&x, &c, &sh, 1.)) } else { x });
+        }
+        w.notes = notes;
+        let on: Vec<&Choir> = s.choirs.iter().filter(|c| c.on).collect();
+        let sung: Vec<Note> = w.notes.iter().map(|n| Note { midi: n.to, ..n.clone() }).collect();
+        for (i, ch) in on.iter().enumerate() {
+            p(0.86 + 0.06 * i as f32 / on.len() as f32, "Aggiungo i cori")?;
+            if w.parts.get(&ch.kind).is_none_or(|x| x.0 != k) {
+                w.parts.insert(ch.kind.clone(), (k.clone(), Arc::new(tune::harmony(&w.tuned.1, &w.sung, &sung, &key, &ch.kind))));
+            }
+        }
+        p(0.93, "Rifinisco il suono")?;
+        let gm = o.guide.as_ref().map(|g| g.mono());
+        let mut v = fx::voice(&w.tuned.1, m, gm.as_deref(), s.bpm);
+        let g = fx::voice_gain(&o.base, o.guide.as_deref(), &v);
+        v.gain(g);
+        p(0.97, "Rifinisco il suono")?;
+        w.voice = Some(Arc::new(v));
+        w.choir = (!on.is_empty()).then(|| {
+            let parts: Vec<(Vec<f32>, f32, f32)> = on.iter().filter_map(|c| w.parts.get(&c.kind).map(|x| (x.1.to_vec(), c.gain, c.pan))).collect();
+            let mut y = fx::choir(&parts, n);
+            y.gain(g);
+            Arc::new(y)
+        });
+        {
+            let mut l = lock(&self.open);
+            match l.as_mut() {
+                Some(q) if q.song.id == s.id && q.song.active == s.active => q.work = w,
+                _ => return Err(STOP.into()),
+            }
+        }
+        self.load_deck();
+        p(1., "Pronto")
+    }
+
+    /// Unisce le frasi migliori di tutte le riprese.
+    fn comp(&self, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let ts: Vec<Take> = o.song.takes.iter().filter(|t| t.score.is_some() && t.transpose == o.song.transpose && t.name != "Il meglio").cloned().collect();
+        if ts.len() < 2 {
+            return Err("Servono almeno due riprese della stessa canzone, con la voce originale e nella stessa tonalità.".into());
+        }
+        let sc: Vec<_> = ts.iter().filter_map(|t| t.score.clone()).collect();
+        let b = score::best(&sc);
+        let n = o.base.len();
+        let mut y = vec![0f32; n];
+        let used: std::collections::BTreeSet<usize> = b.iter().map(|x| x.2).collect();
+        // Il volume delle riprese può essere diverso: si allinea al primo
+        let mut level = None;
+        for (i, k) in used.iter().enumerate() {
+            p(0.2 * i as f32 / used.len() as f32, "Scelgo le frasi migliori")?;
+            let x = self.aligned(&o.song, &ts[*k], n)?;
+            let l = fx::loudness(&Stereo::from_mono(&x));
+            let g = undb((*level.get_or_insert(l) - l).clamp(-9., 9.));
+            for (q, (s, e, _)) in b.iter().enumerate().filter(|x| x.1 .2 == *k) {
+                // I tagli cadono a metà delle pause
+                let from = if q == 0 { 0. } else { 0.5 * (b[q - 1].1 + s) };
+                let to = if q + 1 == b.len() { n as f64 / SR as f64 } else { 0.5 * (e + b[q + 1].0) };
+                let (a, z, f) = ((from * SR as f64) as i64, (to * SR as f64) as i64, SR as i64 / 60);
+                for j in (a - f).max(0)..(z + f).min(n as i64) {
+                    let up = ((j - a + f) as f32 / (2 * f) as f32).clamp(0., 1.);
+                    let dn = ((z + f - j) as f32 / (2 * f) as f32).clamp(0., 1.);
+                    let h = if q == 0 { 1. } else { up } * if q + 1 == b.len() { 1. } else { dn };
+                    y[j as usize] += x[j as usize] * g * h;
+                }
+            }
+        }
+        let id = o.song.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        let pk = y.iter().fold(0f32, |m, v| m.max(v.abs()));
+        y.iter_mut().for_each(|v| *v *= 0.9 / pk.max(1e-4));
+        codec::keep(&self.lib().take_path(&o.song.id, id)?, &Stereo::from_mono(&y))?;
+        let from: Vec<String> = b.iter().map(|x| ts[x.2].name.clone()).collect();
+        self.edit(|o| {
+            o.song.takes.push(Take { id, name: "Il meglio".into(), when: project::now(), len: n as f64 / SR as f64, transpose: o.song.transpose, ..Default::default() });
+            o.song.active = id;
+            Ok(())
+        })?;
+        self.finish(false, &part(p, 0.2, 1.))?;
+        Ok(json!({ "from": from }))
+    }
+
+    fn transcribe(&self, lang: Option<String>, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let g = o.guide.as_ref().ok_or("Questa è una base senza voce: il testo si può incollare o importare da un file LRC.")?.mono();
+        p(0., "Carico il modello del testo")?;
+        let mut w = Whisper::load(&models::want(&self.models, "testo")?)?;
+        let (l, t) = w.song(&g, &o.melody, lang.as_deref(), p)?;
+        if t.is_empty() {
+            return Err("Non ho riconosciuto parole in questa canzone. Puoi incollare il testo a mano.".into());
+        }
+        self.edit(|o| {
+            o.song.lang = l;
+            o.song.lyrics = t;
+            Ok(())
+        })?;
+        Ok(json!({}))
+    }
+
+    fn export(&self, path: &Path, what: &str, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let t = Tags { title: o.song.title.clone(), artist: o.song.artist.clone() };
+        p(0.1, "Preparo il master")?;
+        let y = match what {
+            "base" => {
+                let mut b = (*o.base).clone();
+                if b.peak() > 0.99 {
+                    fx::limit(&mut b, 0.98);
+                }
+                b
+            }
+            "voce" => {
+                let mut v = (**o.work.voice.as_ref().ok_or("Non c'è ancora una voce lavorata da esportare.")?).clone();
+                if let Some(c) = &o.work.choir {
+                    v.add(c, undb(o.song.mix.choir_db));
+                }
+                if v.peak() > 0.95 {
+                    fx::limit(&mut v, 0.95);
+                }
+                v
+            }
+            _ => fx::mixdown(&o.base, Some(o.work.voice.as_ref().ok_or("Registra prima la tua voce.")?), o.work.choir.as_deref(), &o.song.mix),
+        };
+        p(0.6, "Scrivo il file")?;
+        codec::export(path, &y, &t)?;
+        Ok(json!({ "path": path, "lufs": (fx::loudness(&y) * 10.).round() / 10. }))
+    }
+
+    // ───────────────────────────── comandi ─────────────────────────────
+
+    pub fn call(self: &Arc<Self>, cmd: &str, a: Value) -> Res<Value> {
+        let s = |k: &str| arg::<String>(&a, k);
+        match cmd {
+            "init" => {
+                let now = env!("CARGO_PKG_VERSION");
+                let old = lock(&self.set).last_version.clone();
+                if old != now {
+                    self.save_set(|s| s.last_version = now.into())?;
+                }
+                let new = !old.is_empty() && update::version(now) > update::version(&old);
+                Ok(json!({ "version": now, "updated": new, "songs": self.lib().list(), "settings": self.settings(), "models": self.model_list(), "voice": self.voice_info(), "choirs": tune::choirs(), "open": self.view().ok(), "engine": onnx::status() }))
+            }
+            "songs" => Ok(json!(self.lib().list())),
+            "import" => {
+                let p = PathBuf::from(s("path")?);
+                self.job("importa", move |me, g| me.import(&p, &a, g))
+            }
+            "open" => self.open_song(&s("id")?),
+            "view" => self.view(),
+            "close" => {
+                self.audio.pause();
+                *lock(&self.open) = None;
+                self.audio.load(Deck::default());
+                Ok(Value::Null)
+            }
+            "rename" => {
+                let (id, t, r) = (s("id")?, s("title")?, s("artist")?);
+                if t.trim().is_empty() {
+                    return Err("Il titolo non può essere vuoto.".into());
+                }
+                let same = lock(&self.open).as_ref().is_some_and(|o| o.song.id == id);
+                if same {
+                    self.edit(|o| { (o.song.title, o.song.artist) = (t.trim().into(), r.trim().into()); Ok(()) })?;
+                } else {
+                    let mut x = self.lib().open(&id)?;
+                    (x.title, x.artist) = (t.trim().into(), r.trim().into());
+                    self.lib().save(&x)?;
+                }
+                Ok(json!(self.lib().list()))
+            }
+            "delete" => {
+                let id = s("id")?;
+                if lock(&self.open).as_ref().is_some_and(|o| o.song.id == id) {
+                    self.call("close", Value::Null)?;
+                }
+                self.lib().delete(&id)?;
+                Ok(json!(self.lib().list()))
+            }
+            "cancel" => {
+                self.stop.store(true, Relaxed);
+                Ok(Value::Null)
+            }
+
+            "play" => {
+                if self.audio.deck().is_empty() {
+                    return Err("Apri prima una canzone.".into());
+                }
+                self.wake(false)?;
+                if self.audio.pos() * SR as f64 >= self.audio.deck().len() as f64 - 100. {
+                    self.audio.seek(0.);
+                }
+                self.audio.play();
+                Ok(Value::Null)
+            }
+            "pause" => {
+                self.audio.pause();
+                Ok(Value::Null)
+            }
+            "seek" => {
+                if !self.audio.recording() {
+                    self.audio.seek(arg(&a, "t")?);
+                }
+                Ok(Value::Null)
+            }
+            // Fader: 0 base, 1 voce originale, 2 la mia voce, 3 cori
+            "fader" => {
+                let (i, d): (usize, f32) = (arg(&a, "i")?, arg(&a, "db")?);
+                self.audio.gain(i, if d <= -40. { 0. } else { undb(d) });
+                if opt(&a, "save").unwrap_or(false) && i != 1 {
+                    self.edit(|o| {
+                        let m = &mut o.song.mix;
+                        *match i { 0 => &mut m.base_db, 2 => &mut m.voice_db, _ => &mut m.choir_db } = d;
+                        Ok(())
+                    })?;
+                }
+                Ok(Value::Null)
+            }
+            "monitor" => {
+                self.audio.monitor(arg(&a, "gain")?, arg(&a, "rev")?);
+                Ok(Value::Null)
+            }
+            "mic" => {
+                if opt(&a, "on").unwrap_or(true) {
+                    self.wake(true)?;
+                } else if !self.audio.recording() {
+                    self.audio.input(None)?;
+                }
+                Ok(Value::Null)
+            }
+            "rec" => {
+                if self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca, poi registra.".into());
+                }
+                if self.audio.recording() {
+                    return Err("Sto già registrando.".into());
+                }
+                let o = self.snapshot()?;
+                self.wake(true)?;
+                self.audio.gain(2, 0.);
+                self.audio.gain(3, 0.);
+                *lock(&self.rec) = Some("canzone".into());
+                self.audio.record(arg(&a, "from")?, arg(&a, "count")?, o.song.bpm);
+                Ok(Value::Null)
+            }
+            "rec_stop" => self.rec_stop(),
+            "rec_drop" => {
+                *lock(&self.rec) = None;
+                let _ = self.audio.stop_record();
+                self.load_deck();
+                Ok(Value::Null)
+            }
+            "take" => {
+                let id: u32 = arg(&a, "id")?;
+                self.edit(|o| if o.song.takes.iter().any(|t| t.id == id) { o.song.active = id; Ok(()) } else { Err("Ripresa non trovata.".into()) })?;
+                self.job("lavora", |me, p| me.render(p).map(|_| json!({})))
+            }
+            "take_name" => {
+                let (id, n): (u32, String) = (arg(&a, "id")?, s("name")?);
+                self.edit(|o| { if let Some(t) = o.song.takes.iter_mut().find(|t| t.id == id) { t.name = n.trim().chars().take(40).collect(); } Ok(()) })?;
+                self.view()
+            }
+            "take_delete" => {
+                let id: u32 = arg(&a, "id")?;
+                let o = self.snapshot()?;
+                if self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca.".into());
+                }
+                let f = self.lib().take_path(&o.song.id, id)?;
+                std::fs::remove_file(&f).ctx("La ripresa non si elimina")?;
+                let _ = std::fs::remove_file(f.with_extension("lavorata.flac"));
+                let _ = std::fs::remove_file(f.with_extension("lavorata.txt"));
+                let mut change = false;
+                self.edit(|o| {
+                    o.song.takes.retain(|t| t.id != id);
+                    if o.song.active == id {
+                        o.song.active = o.song.takes.last().map_or(0, |t| t.id);
+                        change = true;
+                    }
+                    Ok(())
+                })?;
+                if change { self.job("lavora", |me, p| me.render(p).map(|_| json!({}))) } else { self.view() }
+            }
+            "comp" => self.job("meglio", |me, p| me.comp(p)),
+            "nudge" => {
+                let ms: f32 = arg(&a, "ms")?;
+                self.edit(|o| { let id = o.song.active; if let Some(t) = o.song.takes.iter_mut().find(|t| t.id == id) { t.nudge = ms.clamp(-1000., 1000.); } Ok(()) })?;
+                self.job("lavora", |me, p| me.finish(false, p))
+            }
+            "auto" => self.job("ottimizza", |me, p| {
+                me.edit(|o| { o.song.tune = Tune::default(); Ok(()) })?;
+                me.finish(true, p)
+            }),
+            // Regolazioni: tune, mix, choirs, timbre
+            "set" => {
+                let (t, m, c, b): (Option<Tune>, Option<Mix>, Option<Vec<Choir>>, Option<Timbre>) = (opt(&a, "tune"), opt(&a, "mix"), opt(&a, "choirs"), opt(&a, "timbre"));
+                self.edit(|o| {
+                    let g = &mut o.song;
+                    if let Some(t) = t { g.tune = t; }
+                    if let Some(m) = m { g.mix = m; }
+                    if let Some(c) = c { g.choirs = c; }
+                    if let Some(b) = b { g.timbre = b; }
+                    Ok(())
+                })?;
+                Ok(Value::Null)
+            }
+            "render" => self.job("lavora", |me, p| me.render(p).map(|_| json!({}))),
+            "note" => {
+                let (i, to): (usize, Option<f32>) = (arg(&a, "i")?, opt(&a, "to"));
+                self.edit(|o| {
+                    let n = o.work.notes.get(i).cloned().ok_or("Nota non trovata.")?;
+                    let id = o.song.active;
+                    let t = o.song.takes.iter_mut().find(|t| t.id == id).ok_or("Nessuna ripresa.")?;
+                    let mid = 0.5 * (n.start + n.end);
+                    t.notes.retain(|e| !(n.start <= 0.5 * (e.start + e.end) && 0.5 * (e.start + e.end) < n.end) && !(e.start <= mid && mid < e.end));
+                    if let Some(to) = to {
+                        t.notes.push(Note { to: to.clamp(24., 96.), edited: true, ..n });
+                    }
+                    Ok(())
+                })?;
+                self.job("lavora", |me, p| me.render(p).map(|_| json!({})))
+            }
+            "notes_reset" => {
+                self.edit(|o| { let id = o.song.active; if let Some(t) = o.song.takes.iter_mut().find(|t| t.id == id) { t.notes.clear(); } Ok(()) })?;
+                self.job("lavora", |me, p| me.render(p).map(|_| json!({})))
+            }
+            "key" => {
+                let (t, m): (u8, bool) = (arg(&a, "tonic")?, arg(&a, "minor")?);
+                self.edit(|o| { o.song.key = Key { tonic: ((t as i32 - o.song.transpose).rem_euclid(12)) as u8, minor: m, ..o.song.key }; Ok(()) })?;
+                self.job("lavora", |me, p| me.render(p).map(|_| json!({})))
+            }
+            "bpm" => {
+                let b: f32 = arg(&a, "bpm")?;
+                self.edit(|o| { o.song.bpm = b.clamp(40., 240.); Ok(()) })?;
+                self.view()
+            }
+            "transpose" => {
+                let n: i32 = arg(&a, "n")?;
+                if !(-6..=6).contains(&n) {
+                    return Err("La base si può spostare al massimo di sei semitoni.".into());
+                }
+                self.job("tonalita", move |me, p| {
+                    p(0.05, "Sposto la tonalità della base")?;
+                    me.audio.pause();
+                    let mut o = me.snapshot()?;
+                    o.song.transpose = n;
+                    let (b, g, c) = me.tracks(&o.song)?;
+                    me.edit(|o| { o.song.transpose = n; (o.base, o.guide, o.melody) = (b, g, c); Ok(()) })?;
+                    me.load_deck();
+                    me.render(&part(p, 0.6, 1.))?;
+                    Ok(json!({}))
+                })
+            }
+
+            "lyrics_auto" => {
+                let l = opt::<String>(&a, "lang");
+                self.job("testo", move |me, p| me.transcribe(l, p))
+            }
+            "lyrics_text" => {
+                let t = s("text")?;
+                self.edit(|o| { o.song.lyrics = lyrics::align(&t, &o.song.lyrics, &o.melody); Ok(()) })?;
+                self.view()
+            }
+            "lyrics_line" => {
+                let (i, st): (usize, Option<f64>) = (arg(&a, "i")?, opt(&a, "start"));
+                let t = opt::<String>(&a, "text");
+                self.edit(|o| {
+                    let c = o.melody.clone();
+                    let l = o.song.lyrics.get_mut(i).ok_or("Riga non trovata.")?;
+                    if let Some(st) = st {
+                        let d = st.max(0.) - l.start;
+                        l.start += d;
+                        l.end += d;
+                        l.words.iter_mut().for_each(|w| { w.start += d; w.end += d; });
+                    }
+                    match t {
+                        Some(t) if t.trim().is_empty() => { o.song.lyrics.remove(i); }
+                        Some(t) => lyrics::retime(l, &t, &c),
+                        None => {}
+                    }
+                    o.song.lyrics.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    Ok(())
+                })?;
+                self.view()
+            }
+            "lrc_in" => {
+                let b = std::fs::read(s("path")?).ctx("Il file non si apre")?;
+                let t = String::from_utf8(b).unwrap_or_else(|e| e.into_bytes().iter().map(|c| *c as char).collect());
+                self.edit(|o| {
+                    let l = lyrics::from_lrc(&t, &o.melody);
+                    if l.is_empty() {
+                        return Err("Nel file non ci sono righe con i tempi, per esempio [01:23.45].".into());
+                    }
+                    o.song.lyrics = l;
+                    Ok(())
+                })?;
+                self.view()
+            }
+            "lrc_out" => {
+                let o = self.snapshot()?;
+                let t = lyrics::to_lrc(&o.song.lyrics, &o.song.title, &o.song.artist);
+                codec::write_atomic(Path::new(&s("path")?), |w| std::io::Write::write_all(w, t.as_bytes()))?;
+                Ok(Value::Null)
+            }
+            "export" => {
+                let (p, w) = (PathBuf::from(s("path")?), s("what")?);
+                self.job("esporta", move |me, g| me.export(&p, &w, g))
+            }
+
+            "models" => Ok(self.model_list()),
+            "model_get" => {
+                let ids: Vec<String> = arg(&a, "ids")?;
+                self.job("modelli", move |me, p| {
+                    let tot: u64 = ids.iter().filter_map(|i| models::get(i).ok()).map(|m| m.size).sum::<u64>().max(1);
+                    let mut done = 0;
+                    for i in &ids {
+                        let m = models::get(i)?;
+                        models::install(&me.models, i, &part(p, done as f32 / tot as f32, (done + m.size) as f32 / tot as f32))?;
+                        done += m.size;
+                    }
+                    Ok(me.model_list())
+                })
+            }
+            "model_remove" => {
+                models::remove(&self.models, &s("id")?)?;
+                Ok(self.model_list())
+            }
+
+            "settings" => Ok(self.settings()),
+            "settings_set" => {
+                let old = lock(&self.set).clone();
+                self.save_set(|x| {
+                    if let Some(v) = opt(&a, "out") { x.out = v; }
+                    if let Some(v) = opt(&a, "mic") { x.mic = v; }
+                    if let Some(v) = opt(&a, "gpu") { x.gpu = v; }
+                    if let Some(v) = opt(&a, "count") { x.count = v; }
+                    if let Some(v) = opt(&a, "auto_update") { x.auto_update = v; }
+                    if let Some(v) = opt::<f32>(&a, "delay") { let k = x.pair(); x.delay.insert(k, v.clamp(-300., 600.)); }
+                })?;
+                let new = lock(&self.set).clone();
+                if new.gpu != old.gpu {
+                    onnx::use_gpu(new.gpu);
+                    onnx::forget();
+                }
+                if let Some(l) = opt::<String>(&a, "library") {
+                    if self.busy.load(Relaxed) || self.audio.recording() {
+                        return Err("C'è un lavoro in corso: aspetta che finisca.".into());
+                    }
+                    std::fs::create_dir_all(&l).ctx("La cartella non è utilizzabile")?;
+                    self.call("close", Value::Null)?;
+                    self.save_set(|x| x.library = l.clone())?;
+                    *lock(&self.lib) = l.into();
+                }
+                Ok(self.settings())
+            }
+            "measure" => {
+                if self.audio.recording() {
+                    return Err("Ferma prima la registrazione.".into());
+                }
+                self.job("misura", |me, p| {
+                    p(0.05, "Tieni la cuffia vicino al microfono")?;
+                    me.wake(true)?;
+                    let (x, _) = audio::probe();
+                    let r: Res<()> = (|| {
+                        me.audio.gain(0, 1.);
+                        me.audio.load(Deck { t: [Some(Arc::new(x)), None, None, None] });
+                        me.audio.record(0., 0, 120.);
+                        let t = std::time::Instant::now();
+                        while t.elapsed().as_millis() < 5600 {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                            p(0.1 + t.elapsed().as_secs_f32() / 6.3, "Tieni la cuffia vicino al microfono")?;
+                        }
+                        Ok(())
+                    })();
+                    let t = me.audio.stop_record();
+                    me.audio.seek(0.);
+                    if lock(&me.open).is_some() { me.load_deck() } else { me.audio.load(Deck::default()) }
+                    r?;
+                    let ms = audio::measure(&t?).ok_or("Non sento i colpi di prova. Alza il volume, avvicina il microfono all'auricolare e riprova.")?;
+                    let ms = (ms * 10.).round() / 10.;
+                    me.save_set(|s| { let k = s.pair(); s.delay.insert(k, ms); })?;
+                    Ok(json!({ "ms": ms }))
+                })
+            }
+
+            "voice" => Ok(self.voice_info()),
+            "voice_install" => self.job("officina", |me, p| me.voice.install(p).map(|_| me.voice_info())),
+            "voice_uninstall" => {
+                self.voice.uninstall()?;
+                Ok(self.voice_info())
+            }
+            "voice_create" => self.voice.create(s("name")?.trim()).map(|_| self.voice_info()),
+            "voice_delete" => {
+                let n = s("name")?;
+                self.voice.delete(&n)?;
+                if lock(&self.open).as_ref().is_some_and(|o| o.song.timbre.model == n) {
+                    self.edit(|o| { o.song.timbre.model.clear(); Ok(()) })?;
+                }
+                Ok(self.voice_info())
+            }
+            "voice_rec" => {
+                if self.audio.recording() || self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca.".into());
+                }
+                let n = s("name")?;
+                self.wake(true)?;
+                *lock(&self.rec) = Some(format!("voce:{n}"));
+                self.audio.record_free();
+                Ok(Value::Null)
+            }
+            "voice_file" => {
+                let (n, p) = (s("name")?, s("path")?);
+                self.voice.add(&n, &codec::decode(Path::new(&p))?.0.mono())?;
+                Ok(self.voice_info())
+            }
+            // Usa le riprese della canzone aperta come campioni, già ripulite
+            "voice_takes" => {
+                let n = s("name")?;
+                self.job("campioni", move |me, p| {
+                    let o = me.snapshot()?;
+                    let l = o.song.takes.iter().filter(|t| t.name != "Il meglio").count().max(1) as f32;
+                    for (i, t) in o.song.takes.iter().filter(|t| t.name != "Il meglio").enumerate() {
+                        let x = project::read(&me.lib().take_path(&o.song.id, t.id)?)?.l;
+                        me.voice.add(&n, &denoise::clean(&x, 24., &part(p, i as f32 / l, (i + 1) as f32 / l))?)?;
+                    }
+                    Ok(me.voice_info())
+                })
+            }
+            "voice_drop" => {
+                self.voice.remove_sample(&s("name")?, &s("file")?)?;
+                Ok(self.voice_info())
+            }
+            "voice_train" => {
+                let (n, e): (String, u32) = (s("name")?, arg(&a, "epochs")?);
+                self.audio.pause();
+                self.job("addestra", move |me, p| me.voice.train(&n, e.clamp(20, 800), p).map(|_| me.voice_info()))
+            }
+
+            "update_check" => {
+                let auto = opt(&a, "auto").unwrap_or(false);
+                let o = lock(&self.set).clone();
+                if auto && (!o.auto_update || project::now().saturating_sub(o.last_check) < 86_400) {
+                    return Ok(Value::Null);
+                }
+                let r = update::check(update::API, env!("CARGO_PKG_VERSION"));
+                if let Ok(u) = &r {
+                    // Se c'è una versione nuova lo si ripete anche al prossimo avvio
+                    let t = if u.is_none() { project::now() } else { 0 };
+                    self.save_set(|s| s.last_check = t)?;
+                }
+                Ok(json!(r?))
+            }
+            _ => Err(format!("Comando sconosciuto: {cmd}")),
+        }
+    }
+    /// Scarica l'installer nuovo e lo avvia. Chi chiama chiude il programma.
+    pub fn update(&self) -> Res<()> {
+        let u = update::check(update::API, env!("CARGO_PKG_VERSION"))?.ok_or("Il programma è già aggiornato.")?;
+        let last = std::cell::Cell::new(0);
+        let exe = update::download(update::API, &u, &self.update_dir, |n| {
+            if n - last.get() > 400_000 || n == u.size {
+                last.set(n);
+                self.ui.emit("update", json!({ "done": n, "total": u.size }));
+            }
+        })?;
+        update::launch(&exe)
+    }
+    pub fn busy(&self) -> bool {
+        self.busy.load(Relaxed) || self.audio.recording()
+    }
+    fn settings(&self) -> Value {
+        let s = lock(&self.set).clone();
+        let (o, i, od, id) = audio::devices();
+        json!({ "s": s, "delay": s.lag(), "measured": s.delay.contains_key(&s.pair()), "outs": o, "mics": i, "outDefault": od, "micDefault": id, "library": lock(&self.lib).clone(), "engine": onnx::status() })
+    }
+    fn model_list(&self) -> Value {
+        json!(models::LIST.iter().map(|m| { let mut v = json!(m); v["here"] = json!(models::path(&self.models, m.id).is_some()); v }).collect::<Vec<_>>())
+    }
+    fn voice_info(&self) -> Value {
+        json!({ "ready": self.voice.ready(), "gpu": self.voice.gpu(), "list": self.voice.list() })
+    }
+}

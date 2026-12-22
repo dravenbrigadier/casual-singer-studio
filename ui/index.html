@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Casual Singer Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="legno" data-tauri-drag-region>
+  <div id="targa" data-tauri-drag-region><img src="img/marchio.png" alt="" data-tauri-drag-region><span data-tauri-drag-region>Casual Singer Studio</span></div>
+  <nav id="nav" aria-label="Sezioni"></nav>
+  <div id="fin"><button data-win="min" aria-label="Riduci a icona"><i class="m"></i></button><button data-win="max" aria-label="Ingrandisci"><i class="q"></i></button><button data-win="close" aria-label="Chiudi"><i class="x"></i></button></div>
+</header>
+<main id="piano" tabindex="-1"></main>
+<section id="banco" aria-label="Banco">
+  <div id="nastro">
+    <canvas id="bobine" width="300" height="150" aria-hidden="true"></canvas>
+    <div id="trasporto">
+      <output id="conta" aria-label="Posizione">0:00.0</output>
+      <div class="tasti">
+        <button data-act="inizio" title="Torna all'inizio (Home)" aria-label="Torna all'inizio"><i class="ic-inizio"></i></button>
+        <button data-act="play" id="b-play" title="Ascolta o ferma (barra spaziatrice)" aria-label="Ascolta"><i class="ic-play"></i></button>
+        <button data-act="rec" id="b-rec" title="Registra (R)" aria-label="Registra"><i class="ic-rec"></i></button>
+      </div>
+    </div>
+  </div>
+  <div id="strumenti">
+    <figure><canvas id="vu-l" width="240" height="150"></canvas><figcaption>Sinistra</figcaption></figure>
+    <figure><canvas id="vu-r" width="240" height="150"></canvas><figcaption>Destra</figcaption></figure>
+    <figure><canvas id="vu-m" width="240" height="150"></canvas><figcaption>Microfono</figcaption></figure>
+  </div>
+  <div id="fader"></div>
+</section>
+<div id="barra" role="status" hidden><div class="spia"></div><span id="barra-t"></span><div class="corsa"><b></b></div><button data-act="annulla" class="piccolo">Annulla</button></div>
+<div id="avvisi" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<script src="base.js"></script>
+<script src="disegno.js"></script>
+<script src="pagine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

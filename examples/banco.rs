@@ -1,0 +1,122 @@
+//! Banco di prova da riga di comando: esegue una parte del motore su un file, oppure lo mostra nel
+//! browser con `banco serve <porta> <cartella dati>` (interfaccia vera, motore vero, senza Tauri).
+use singer::engine::*;
+use std::path::Path;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::{mpsc, Arc, Mutex};
+#[derive(Default)]
+struct Page(Mutex<Vec<mpsc::Sender<String>>>);
+impl Ui for Page {
+    fn emit(&self, e: &str, v: serde_json::Value) {
+        let m = serde_json::json!([e, v]).to_string();
+        self.0.lock().unwrap().retain(|t| t.send(m.clone()).is_ok());
+    }
+}
+fn serve(port: u16, dir: &Path) -> Res<()> {
+    let page = Arc::new(Page::default());
+    let st = studio::Studio::new(page.clone(), dir.join("conf"), dir.join("dati"), dir.join("canzoni"));
+    // Solo da questo computer
+    let l = std::net::TcpListener::bind(("127.0.0.1", port)).ctx("porta")?;
+    eprintln!("http://127.0.0.1:{port}");
+    for c in l.incoming().flatten() {
+        let (page, st) = (page.clone(), st.clone());
+        std::thread::spawn(move || -> std::io::Result<()> {
+            let mut r = BufReader::new(c.try_clone()?);
+            let mut w = c;
+            let mut h = String::new();
+            r.read_line(&mut h)?;
+            let path = h.split(' ').nth(1).unwrap_or("/").to_string();
+            let mut len = 0;
+            loop {
+                let mut l = String::new();
+                if r.read_line(&mut l)? <= 2 {
+                    break;
+                }
+                if let Some(v) = l.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut b = vec![0; len];
+            r.read_exact(&mut b)?;
+            if path == "/events" {
+                let (t, x) = mpsc::channel();
+                page.0.lock().unwrap().push(t);
+                w.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n")?;
+                for m in x {
+                    w.write_all(format!("data: {m}\n\n").as_bytes())?;
+                }
+                return Ok(());
+            }
+            let (ty, body) = if path == "/call" {
+                let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or_default();
+                let r = st.call(v["cmd"].as_str().unwrap_or(""), v["args"].clone());
+                ("application/json", serde_json::to_vec(&match r { Ok(v) => serde_json::json!({ "ok": v }), Err(e) => serde_json::json!({ "error": e }) }).unwrap_or_default())
+            } else {
+                let p = if path == "/" { "index.html".into() } else { path.trim_start_matches('/').replace("..", "") };
+                let ty = match p.rsplit('.').next() { Some("html") => "text/html", Some("js") => "text/javascript", Some("css") => "text/css", Some("svg") => "image/svg+xml", Some("woff2") => "font/woff2", _ => "application/octet-stream" };
+                (ty, std::fs::read(Path::new("ui").join(p)).unwrap_or_default())
+            };
+            w.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes())?;
+            w.write_all(&body)
+        });
+    }
+    Ok(())
+}
+fn main() -> Res<()> {
+    let a: Vec<String> = std::env::args().collect();
+    let p: Prog = &|f, s| { eprint!("\r{s} {:.0}%   ", f * 100.); Ok(()) };
+    match a[1].as_str() {
+        "serve" => return serve(a[2].parse().unwrap(), Path::new(&a[3])),
+        "mdx" => {
+            let m = separate::Mdx { n_fft: a[3].parse().unwrap(), dim_f: a[4].parse().unwrap(), dim_t: a[5].parse().unwrap(), gain: 1. };
+            let net = onnx::Net::load(Path::new(&a[2]))?;
+            let (x, _) = codec::decode(Path::new(&a[6]))?;
+            let y = separate::run(&net, m, &x, false, p, "separo")?;
+            codec::write_wav(Path::new(&a[7]), &y)?;
+        }
+        "clean" => {
+            let (x, _) = codec::decode(Path::new(&a[2]))?;
+            let y = denoise::clean(&x.mono(), a[4].parse().unwrap(), p)?;
+            codec::write_wav(Path::new(&a[3]), &dsp::Stereo::from_mono(&y))?;
+        }
+        "pitch" => {
+            let (x, _) = codec::decode(Path::new(&a[2]))?;
+            println!("{}", serde_json::to_string(&pitch::detect(&x.mono())?.midi).unwrap());
+        }
+        "testo" => {
+            let (x, _) = codec::decode(Path::new(&a[3]))?;
+            let m = x.mono();
+            let c = pitch::detect(&m)?;
+            let t = std::time::Instant::now();
+            let mut w = lyrics::Whisper::load(Path::new(&a[2]))?;
+            let (l, r) = w.song(&m, &c, a.get(4).map(|s| s.as_str()), p)?;
+            println!("\nlingua {l}, {:.1}s", t.elapsed().as_secs_f32());
+            for x in r { println!("{:.2}-{:.2} {}", x.start, x.end, x.words.iter().map(|w| format!("{}@{:.2}", w.text, w.start)).collect::<Vec<_>>().join(" ")); }
+        }
+        "stona" => {
+            // Finge un cantante impreciso: ogni nota sbagliata a caso fino a 90 centesimi
+            let x = codec::decode(Path::new(&a[2]))?.0.mono();
+            let c = pitch::detect(&x)?;
+            let mut n = melody::notes(&c);
+            let mut z = 7u32;
+            for q in n.iter_mut() {
+                z = z.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                q.to = q.midi + (z as f32 / u32::MAX as f32 - 0.5) * 1.8;
+            }
+            let y = tune::shift(&x, &c, &tune::shifts(&c, &n, &tune::Tune { amount: 1., steady: 0., vibrato: 1., speed: 40., ..Default::default() }), 1.);
+            codec::write_wav(Path::new(&a[3]), &dsp::Stereo::from_mono(&y))?;
+        }
+        "delay" => {
+            let c = |p: &str| pitch::detect(&codec::decode(Path::new(p))?.0.mono());
+            let (x, y) = (c(&a[2])?, c(&a[3])?);
+            println!("{} {:?}", score::delay(&x, &y), score::score(&x, &y, (0., 1e9)));
+        }
+        "conv" => {
+            let (x, t) = codec::decode(Path::new(&a[2]))?;
+            eprintln!("{} campioni, {t:?}", x.len());
+            codec::export(Path::new(&a[3]), &x, &t)?;
+        }
+        _ => return Err("?".into()),
+    }
+    Ok(())
+}

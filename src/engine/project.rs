@@ -1,0 +1,159 @@
+//! Le canzoni su disco: una cartella ciascuna, con audio e `brano.json`.
+use super::{codec, dsp::Stereo, fx::Mix, lyrics::Line, melody::Key, melody::Note, score::Score, tune::Choir, tune::Tune, Ctx, Res};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Take {
+    pub id: u32,
+    pub name: String,
+    pub when: u64,
+    /// Secondo del brano in cui comincia il file
+    pub at: f64,
+    /// Durata in secondi
+    pub len: f64,
+    /// Correzione a mano, in millisecondi (positivo = anticipa la voce)
+    pub nudge: f32,
+    /// Tonalità della base al momento della ripresa
+    pub transpose: i32,
+    pub clipped: bool,
+    pub score: Option<Score>,
+    /// Note modificate a mano
+    pub notes: Vec<Note>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timbre {
+    pub model: String,
+    /// 0..1: quanto il risultato somiglia al modello
+    pub amount: f32,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Song {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub when: u64,
+    pub dur: f64,
+    pub key: Key,
+    pub bpm: f32,
+    /// C'è la voce originale (falso per le basi già pronte)
+    pub guide: bool,
+    pub transpose: i32,
+    pub lang: String,
+    pub lyrics: Vec<Line>,
+    pub takes: Vec<Take>,
+    pub active: u32,
+    pub tune: Tune,
+    pub mix: Mix,
+    pub choirs: Vec<Choir>,
+    pub timbre: Timbre,
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Nome di cartella valido su Windows.
+pub fn slug(s: &str) -> String {
+    let t: String = s.chars().map(|c| if c.is_alphanumeric() || " -_'".contains(c) { c } else { ' ' }).collect();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t: String = t.chars().take(60).collect();
+    let t = t.trim().trim_end_matches('.').to_string();
+    let bad = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "lpt1", "lpt2", "lpt3"];
+    if t.is_empty() || bad.contains(&t.to_lowercase().as_str()) { format!("Canzone {t}").trim().into() } else { t }
+}
+
+pub struct Library {
+    pub root: PathBuf,
+}
+impl Library {
+    pub fn dir(&self, id: &str) -> Res<PathBuf> {
+        // L'identificativo è il nome della cartella: niente percorsi
+        if id.is_empty() || id.contains(['/', '\\', ':']) || id == "." || id == ".." {
+            return Err("Canzone non valida.".into());
+        }
+        Ok(self.root.join(id))
+    }
+    pub fn list(&self) -> Vec<Song> {
+        let mut v: Vec<Song> = std::fs::read_dir(&self.root).into_iter().flatten().flatten().filter_map(|e| self.open(&e.file_name().to_string_lossy()).ok()).collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.when));
+        v
+    }
+    pub fn open(&self, id: &str) -> Res<Song> {
+        let b = std::fs::read(self.dir(id)?.join("brano.json")).ctx("Canzone non trovata")?;
+        let mut s: Song = serde_json::from_slice(&b).ctx("Il file della canzone è rovinato")?;
+        s.id = id.into();
+        Ok(s)
+    }
+    pub fn save(&self, s: &Song) -> Res<()> {
+        let b = serde_json::to_vec(s).ctx("Salvataggio")?;
+        codec::write_atomic(&self.dir(&s.id)?.join("brano.json"), |w| std::io::Write::write_all(w, &b))
+    }
+    pub fn create(&self, title: &str, artist: &str) -> Res<(String, PathBuf)> {
+        std::fs::create_dir_all(&self.root).ctx("La cartella delle canzoni non è scrivibile")?;
+        let base = slug(&if artist.is_empty() { title.to_string() } else { format!("{artist} - {title}") });
+        for n in 1..500 {
+            let id = if n == 1 { base.clone() } else { format!("{base} {n}") };
+            let d = self.root.join(&id);
+            match std::fs::create_dir(&d) {
+                Ok(()) => {
+                    std::fs::create_dir_all(d.join("riprese")).ctx("La cartella delle canzoni non è scrivibile")?;
+                    return Ok((id, d));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("La cartella delle canzoni non è scrivibile: {e}")),
+            }
+        }
+        Err("Troppe canzoni con lo stesso nome.".into())
+    }
+    /// Elimina solo i file che appartengono al programma.
+    pub fn delete(&self, id: &str) -> Res<()> {
+        let d = self.dir(id)?;
+        if !d.join("brano.json").is_file() {
+            return Err("Canzone non trovata.".into());
+        }
+        for sub in ["riprese", "."] {
+            for e in std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n == "brano.json" || n == "melodia.json" || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
+                    std::fs::remove_file(e.path()).ctx("La canzone non si elimina")?;
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(d.join("riprese"));
+        let _ = std::fs::remove_dir(d);
+        Ok(())
+    }
+    pub fn take_path(&self, id: &str, take: u32) -> Res<PathBuf> {
+        Ok(self.dir(id)?.join("riprese").join(format!("{take}.flac")))
+    }
+}
+
+pub fn read(p: &Path) -> Res<Stereo> {
+    codec::decode(p).map(|x| x.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cartelle() {
+        assert_eq!(slug("AC/DC: Live?"), "AC DC Live");
+        assert_eq!(slug("nul"), "Canzone nul");
+        let d = tempfile::tempdir().unwrap();
+        let l = Library { root: d.path().join("a") };
+        let (a, p) = l.create("Prova", "").unwrap();
+        let (b, _) = l.create("Prova", "").unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("Prova", "Prova 2"));
+        l.save(&Song { id: a.clone(), title: "Prova".into(), ..Default::default() }).unwrap();
+        std::fs::write(p.join("appunti.txt"), "miei").unwrap();
+        assert_eq!(l.list().len(), 1);
+        assert!(l.open("../a").is_err());
+        l.delete(&a).unwrap();
+        assert!(p.join("appunti.txt").exists(), "i file dell'utente restano");
+        assert!(l.list().is_empty());
+    }
+}
