@@ -150,6 +150,8 @@ pub struct Studio {
     lib: Mutex<PathBuf>,
     pub audio: Audio,
     voice: voice::Voice,
+    /// Una lavorazione pesante è in corso
+    heavy: AtomicBool,
     /// Presente mentre si canta la seconda voce: linea suonata, con la chiave di come è stata fatta
     due: Mutex<Option<(String, Option<Arc<Stereo>>)>>,
     link: link::Link,
@@ -252,6 +254,8 @@ impl Studio {
         let _ = std::fs::create_dir_all(&conf);
         let _ = std::fs::create_dir_all(&local);
         let set: Settings = std::fs::read(conf.join("impostazioni.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Un processore resta sempre libero per l'audio, e chi lavora ha meno precedenza
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).max(1))).start_handler(|_| audio::humble()).build_global();
         onnx::setup(local.join("scheda-video.json"), set.gpu);
         let lib = if set.library.is_empty() { music } else { set.library.clone().into() };
         update::clean(&local.join("aggiornamento"));
@@ -262,6 +266,7 @@ impl Studio {
             update_dir: local.join("aggiornamento"),
             voice: voice::Voice { dir: local.join("voce") },
             due: Mutex::new(None),
+            heavy: AtomicBool::new(false),
             link: link::Link { dir: local.join("link") },
             conf,
             set: Mutex::new(set),
@@ -301,6 +306,12 @@ impl Studio {
         self.stop.store(false, Relaxed);
         let (me, kind) = (self.clone(), kind.to_string());
         std::thread::spawn(move || {
+            audio::humble();
+            // I ritocchi di un attimo non cambiano strada alla cuffia
+            let hard = kind != "lavora";
+            if hard {
+                me.strain(true);
+            }
             let last = Mutex::new((std::time::Instant::now(), String::new()));
             let (m, k) = (me.clone(), kind.clone());
             let p = move |f: f32, s: &str| -> Res<()> {
@@ -315,6 +326,9 @@ impl Studio {
                 Ok(())
             };
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&me, &p))).unwrap_or_else(|_| Err("Errore interno: il lavoro si è fermato. Le riprese sono al sicuro.".into()));
+            if hard {
+                me.strain(false);
+            }
             me.busy.store(false, Relaxed);
             me.ui.emit("job-end", match r {
                 Ok(v) => json!({ "kind": kind, "ok": true, "data": v }),
@@ -592,14 +606,41 @@ impl Studio {
 
     // ───────────────────────────── registrazione ─────────────────────────────
 
-    fn wake(&self, mic: bool) -> Res<()> {
-        let s = lock(&self.set).clone();
-        // Se il microfono è già aperto si sta cantando: la cuffia resta sulla strada veloce
-        self.audio.output(&s.out, s.speed(mic || !self.audio.ways()[1].is_empty()))?;
+    /// Prepara cuffia e, se serve, microfono. `live`: si sta per registrare.
+    fn wake(&self, mic: bool, live: bool) -> Res<()> {
         if mic {
+            let s = lock(&self.set).clone();
             self.audio.input(Some(&s.mic), s.speed(true))?;
         }
+        self.route(live)
+    }
+    /// La strada veloce ha una scorta di pochi millesimi: si usa solo quando chi canta si sta ascoltando.
+    /// In tutti gli altri casi la scorta è abbondante, così una lavorazione non fa gracchiare la cuffia.
+    fn route(&self, live: bool) -> Res<()> {
+        if self.audio.recording() && !live {
+            return Ok(());
+        }
+        let s = lock(&self.set).clone();
+        self.audio.output(&s.out, s.speed(live || (self.audio.returning() && !self.heavy.load(Relaxed))))?;
         Ok(())
+    }
+    /// Un passaggio che impegna a fondo la scheda video, dentro un ritocco che per il resto è leggero.
+    fn hard<T>(&self, f: impl FnOnce() -> T) -> T {
+        if self.heavy.load(Relaxed) {
+            return f();
+        }
+        self.strain(true);
+        let r = f();
+        self.strain(false);
+        r
+    }
+    /// All'inizio e alla fine di una lavorazione pesante.
+    fn strain(&self, on: bool) {
+        self.heavy.store(on, Relaxed);
+        self.audio.quiet(on);
+        if !self.audio.ways()[0].is_empty() {
+            let _ = self.route(false);
+        }
     }
     fn rec_stop(self: &Arc<Self>) -> Res<Value> {
         let mode = lock(&self.rec).take().ok_or("Nessuna registrazione in corso.")?;
@@ -820,7 +861,7 @@ impl Studio {
                     x.resize(n, 0.);
                     let mut y = self.clean(x, m, &part(p, 0., 0.6))?;
                     if !s.timbre.model.is_empty() {
-                        y = self.voice.convert(&s.timbre.model, &y, s.timbre.amount, &part(p, 0.6, 0.9))?;
+                        y = self.hard(|| self.voice.convert(&s.timbre.model, &y, s.timbre.amount, &part(p, 0.6, 0.9)))?;
                     }
                     let _ = std::fs::remove_file(file.with_extension("txt"));
                     if codec::keep(&file, &Stereo::from_mono(&y)).is_ok() {
@@ -860,8 +901,10 @@ impl Studio {
     /// Toglie eco della stanza e fruscio.
     fn clean(&self, mut x: Vec<f32>, m: &Mix, p: Prog) -> Res<Vec<f32>> {
         if m.dereverb > 0.01 {
-            let net = onnx::Net::load(&models::want(&self.models, "eco")?)?;
-            let r = separate::run(&net, ECO, &Stereo::from_mono(&x), false, &part(p, 0., 0.66), "Tolgo l'eco della stanza")?;
+            let r = self.hard(|| {
+                let net = onnx::Net::load(&models::want(&self.models, "eco")?)?;
+                separate::run(&net, ECO, &Stereo::from_mono(&x), false, &part(p, 0., 0.66), "Tolgo l'eco della stanza")
+            })?;
             x.iter_mut().zip(&r.l).for_each(|(a, b)| *a -= b * m.dereverb.min(1.));
         }
         if m.denoise > 0.01 {
@@ -906,10 +949,19 @@ impl Studio {
             if auto {
                 let d = score::delay(&c, &g);
                 if (0.02..=0.25).contains(&d.abs()) {
-                    nudged = (d * 1000.).round() as f32;
-                    t.nudge += nudged;
-                    x = self.aligned(&o.song, &t, o.base.len())?;
-                    c = pitch::detect(&x)?;
+                    // Si sposta solo se così la voce segue davvero meglio la melodia
+                    let vote = |c: &Curve, nudge: f32| { let a = t.at - nudge as f64 / 1000.; score::score(c, &g, (a, a + t.len)).total };
+                    let (old, was) = (t.nudge, vote(&c, t.nudge));
+                    let new = old + (d * 1000.).round() as f32;
+                    t.nudge = new;
+                    let y = self.aligned(&o.song, &t, o.base.len())?;
+                    let k = pitch::detect(&y)?;
+                    if vote(&k, new) > was {
+                        nudged = new - old;
+                        (x, c) = (y, k);
+                    } else {
+                        t.nudge = old;
+                    }
                 }
             }
             let from = t.at - t.nudge as f64 / 1000.;
@@ -966,7 +1018,7 @@ impl Studio {
             if w.clean.0 != k {
                 w.clean = (k.clone(), Arc::new(self.clean(w.raw.1.to_vec(), m, &part(p, 0., 0.45))?));
             }
-            let y = if s.timbre.model.is_empty() { w.clean.1.clone() } else { Arc::new(self.voice.convert(&s.timbre.model, &w.clean.1, s.timbre.amount, &part(p, 0.45, 0.8))?) };
+            let y = if s.timbre.model.is_empty() { w.clean.1.clone() } else { Arc::new(self.hard(|| self.voice.convert(&s.timbre.model, &w.clean.1, s.timbre.amount, &part(p, 0.45, 0.8)))?) };
             let _ = std::fs::remove_file(file.with_extension("txt"));
             if codec::keep(&file, &Stereo::from_mono(&y)).is_ok() {
                 let _ = std::fs::write(file.with_extension("txt"), &kt);
@@ -1253,7 +1305,7 @@ impl Studio {
                 if self.audio.deck().is_empty() {
                     return Err("Apri prima una canzone.".into());
                 }
-                self.wake(false)?;
+                self.wake(false, false)?;
                 let d = self.audio.deck();
                 if self.audio.pos() >= d.end() - 0.002 || self.audio.pos() < d.from {
                     self.audio.seek(d.from);
@@ -1286,13 +1338,19 @@ impl Studio {
             }
             "monitor" => {
                 self.audio.monitor(arg(&a, "gain")?, arg(&a, "rev")?, &opt::<String>(&a, "space").unwrap_or_default());
-                Ok(Value::Null)
+                if !self.audio.ways()[0].is_empty() {
+                    self.route(false)?;
+                }
+                Ok(json!({ "ways": self.audio.ways() }))
             }
             "mic" => {
                 if opt(&a, "on").unwrap_or(true) {
-                    self.wake(true)?;
+                    self.wake(true, false)?;
                 } else if !self.audio.recording() {
                     self.audio.input(None, Default::default())?;
+                    if !self.audio.ways()[0].is_empty() {
+                        self.route(false)?;
+                    }
                 }
                 Ok(json!({ "ways": self.audio.ways() }))
             }
@@ -1304,7 +1362,7 @@ impl Studio {
                     return Err("Sto già registrando.".into());
                 }
                 let o = self.snapshot()?;
-                self.wake(true)?;
+                self.wake(true, true)?;
                 if self.audio.deck().again {
                     self.load_deck();
                 }
@@ -1341,7 +1399,7 @@ impl Studio {
                 self.audio.pause();
                 self.audio.load(Deck { t: [Some(cut(&o.base)), o.guide.as_ref().map(|g| cut(g)), None, None], from: i as f64 / SR as f64, speed: sp, again: true });
                 self.audio.seek(i as f64 / SR as f64);
-                self.wake(true)?;
+                self.wake(true, false)?;
                 self.audio.play();
                 Ok(Value::Null)
             }
@@ -1365,7 +1423,7 @@ impl Studio {
                 if t.transpose != o.song.transpose {
                     return Err("Questa ripresa è stata cantata in un'altra tonalità: riporta la base dov'era, oppure registra una ripresa nuova.".into());
                 }
-                self.wake(true)?;
+                self.wake(true, true)?;
                 self.load_deck();
                 let lead = (480. / o.song.bpm.max(40.) as f64).clamp(2.5, 5.);
                 *lock(&self.rec) = Some(format!("frase:{}:{from}:{to}", t.id));
@@ -1411,7 +1469,7 @@ impl Studio {
                 if o.song.second.as_ref().is_some_and(|k| k.transpose != o.song.transpose) {
                     return Err("Il controcanto è stato cantato in un'altra tonalità: riporta la base dov'era, oppure eliminalo e ricantalo.".into());
                 }
-                self.wake(true)?;
+                self.wake(true, true)?;
                 self.load_deck();
                 self.audio.gain(3, 0.);
                 let from: f64 = arg(&a, "from")?;
@@ -1673,7 +1731,7 @@ impl Studio {
                 }
                 self.job("misura", |me, p| {
                     p(0.05, "Tieni la cuffia vicino al microfono")?;
-                    me.wake(true)?;
+                    me.wake(true, true)?;
                     let (x, _) = audio::probe();
                     let r: Res<()> = (|| {
                         me.audio.gain(0, 1.);
@@ -1717,7 +1775,7 @@ impl Studio {
                     return Err("C'è un lavoro in corso: aspetta che finisca.".into());
                 }
                 let n = s("name")?;
-                self.wake(true)?;
+                self.wake(true, true)?;
                 *lock(&self.rec) = Some(format!("voce:{n}"));
                 self.audio.record_free();
                 Ok(Value::Null)

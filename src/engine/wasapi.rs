@@ -3,7 +3,7 @@
 //! Tre strade, dalla più gentile alla più diretta: condivisa a blocchi piccoli (IAudioClient3),
 //! esclusiva (il programma parla da solo con la scheda) e condivisa normale.
 use super::{Ctx, Res};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, GetCurrentThread, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_BELOW_NORMAL};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Way {
@@ -22,6 +22,17 @@ pub enum Way {
     Alone,
     /// Condivisa normale, blocchi da circa 10 ms
     Plain,
+    /// Condivisa con una scorta abbondante: per ascoltare, anche mentre il computer lavora
+    Calm,
+}
+/// Quante volte la cuffia è rimasta senza audio da quando il programma è aperto.
+pub static DROPS: AtomicU32 = AtomicU32::new(0);
+
+/// Le lavorazioni cedono il passo a tutto il resto.
+pub fn humble() {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
 }
 pub type Play = Box<dyn FnMut(&mut [[f32; 2]], Instant) + Send>;
 pub type Take = Box<dyn FnMut(&[[f32; 2]], Instant) + Send>;
@@ -271,13 +282,13 @@ unsafe fn start(d: &IMMDevice, way: Way, mic: bool) -> Res<Ready> {
             }
             Err(e("la scheda non accetta l'uso esclusivo"))
         }
-        Way::Plain => {
+        Way::Plain | Way::Calm => {
             let c: IAudioClient = d.Activate(CLSCTX_ALL, None).ctx(&e("client"))?;
             let p = c.GetMixFormat().ctx(&e("formato"))?;
             let mut def = 100_000i64;
             let _ = c.GetDevicePeriod(Some(&mut def), None);
             let f = parse(p);
-            let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, p, None);
+            let r = c.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, if way == Way::Calm { 1_000_000 } else { 0 }, 0, p, None);
             CoTaskMemFree(Some(p as *const _));
             r.ctx(&e("condivisa"))?;
             let f = f.ok_or_else(|| e("formato sconosciuto"))?;
@@ -344,7 +355,7 @@ unsafe fn play(r: &Ready, mut h: Play, stop: &AtomicBool) -> Res<()> {
     let clock: Option<(IAudioClock, u64)> = r.c.GetService::<IAudioClock>().ok().and_then(|c| c.GetFrequency().ok().map(|f| (c, f.max(1))));
     let alone = r.way == Way::Alone;
     // In condivisa si tengono pronti due blocchi, non tutto il buffer: ogni blocco in più è ritardo
-    let goal = if alone { r.buf } else { (r.period * 2).min(r.buf) };
+    let mut goal = match r.way { Way::Alone => r.buf, Way::Calm => (r.f.rate * 6 / 100).max(r.period * 2).min(r.buf), _ => (r.period * 2).min(r.buf) };
     let mut x = vec![[0f32; 2]; r.buf];
     let mut sent = goal as u64;
     let p = o.GetBuffer(goal as u32).ctx("Uscita")?;
@@ -354,6 +365,11 @@ unsafe fn play(r: &Ready, mut h: Play, stop: &AtomicBool) -> Res<()> {
     while !stop.load(Relaxed) {
         wait(r)?;
         let pad = if alone { 0 } else { r.c.GetCurrentPadding().ctx("Uscita")? as usize };
+        if !alone && pad == 0 && sent > goal as u64 {
+            // Scorta finita: si è sentito uno scatto. La prossima volta se ne tiene di più
+            DROPS.fetch_add(1, Relaxed);
+            goal = (goal + r.period).min(r.buf);
+        }
         let n = goal.saturating_sub(pad);
         if n == 0 {
             continue;

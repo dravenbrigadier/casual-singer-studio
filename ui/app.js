@@ -38,7 +38,7 @@ function volume(i,d,fine){
 }
 const originale=d=>volume(1,d,true);
 const cuffia=()=>({gain:.9,rev:.3,space:'sala',...store.get('cuffia',{})});
-const ritorno=()=>{const c=cuffia();return call('monitor',store.get('mon',false)?c:{...c,gain:0,rev:0}).catch(()=>{})};
+const ritorno=()=>{const c=cuffia();return call('monitor',store.get('mon',false)?c:{...c,gain:0,rev:0}).then(r=>{S.vie=r.ways;ritardo()}).catch(()=>{})};
 const salvaCuffia=x=>{store.set('cuffia',{...cuffia(),...x});ritorno()};
 /** I due cursori sul banco. A zero la voce in cuffia è spenta. */
 function banco(){
@@ -47,9 +47,9 @@ function banco(){
 }
 $('#ritorno').addEventListener('input',e=>{const k=e.target.dataset.h,v=e.target.value/100;if(k==='gain'){store.set('mon',v>0);salvaCuffia(v>0?{gain:v}:{})}else salvaCuffia({rev:v});banco()});
 /** Quanto dopo averla cantata la voce torna in cuffia, senza il tempo proprio dell'apparecchio. */
-const VIE={veloce:'percorso veloce',esclusiva:'uso esclusivo',normale:'percorso normale di Windows'};
-function ritardo(){const p=$('[data-act=cuffia]');if(p)p.textContent='Cuffia e microfono'+(store.get('mon',false)&&S.lag>0?`, ${Math.round(S.lag)} ms`:'');const e=$('[data-lag]');if(!e)return;const w=S.vie||[],v=w.includes('normale')?'normale':w.includes('esclusiva')?'esclusiva':w[0];
-  e.textContent=S.lag>0?`Ritardo in cuffia circa ${Math.round(S.lag)} ms, ${VIE[v]||'percorso in apertura'}.${S.lag>45?' È troppo per ascoltarsi: spegni il ritorno o prova un\'altra uscita audio.':''}`:'Il ritardo compare appena canti.'}
+const VIE={ascolto:'percorso da solo ascolto',veloce:'percorso veloce',esclusiva:'uso esclusivo',normale:'percorso normale di Windows'};
+function ritardo(){const p=$('[data-act=cuffia]'),pausa=S.job&&!MUTI.includes(S.job.kind);if(p)p.textContent='Cuffia e microfono'+(store.get('mon',false)&&pausa?', in pausa':store.get('mon',false)&&S.lag>0?`, ${Math.round(S.lag)} ms`:'');const e=$('[data-lag]');if(!e)return;const w=S.vie||[],v=w.includes('normale')?'normale':w.includes('esclusiva')?'esclusiva':w[0];
+  e.textContent=S.lag>0?`Ritardo in cuffia circa ${Math.round(S.lag)} ms, ${VIE[v]||'percorso in apertura'}.${S.lag>45?' È troppo per ascoltarsi: spegni il ritorno o prova un\'altra uscita audio.':''}`:'Il ritardo compare appena canti.';if(S.scatti>0)e.textContent+=` Interruzioni dell'audio da quando il programma è aperto: ${S.scatti}.`}
 
 // ───────────── regolazioni e lavori ─────────────
 let rT;
@@ -58,6 +58,7 @@ function regola(k,solo){call('set',{[k]:song()[k]}).then(()=>{if(!solo){clearTim
 function lavora(){if(S.job){S.ancora=true;return}if(S.v&&song().takes.length)call('render').catch(e=>{if(String(e).includes('in corso'))S.ancora=true;else errore(e)})}
 const MUTI=['lavora'];
 async function finito(j){
+  ritardo();
   S.job=null;$('#barra').hidden=true;const d=j.data||{};
   if(!j.ok){S.dopo=null;if(j.kind==='ritocco'&&S.rifai){S.frase=S.rifai;S.rifai=null;S.live=[]}if(!j.stopped)errore(j.error);else if(j.kind!=='lavora')avviso('Annullato.');if(S.v)await ricarica();return}
   switch(j.kind){
@@ -181,7 +182,7 @@ function evento(e,d){
   if(e==='tick'){if(d.lag&&(!S.lag||Math.abs(d.lag-S.lag)>1)){S.lag=d.lag;ritardo()}
     S.lv=[d.l,d.r,d.mic];
     if(S.play!==d.play){S.play=d.play;tasti()}
-    S.vel=d.speed||1;
+    S.vel=d.speed||1;S.scatti=d.drops;
     if(S.allena){if(!d.loop){if(now()-S.allena.at>600){S.allena=null;S.live=[];fila()}}else if(d.laps>S.allena.giro)nuovoGiro(d.laps)}
     // L'orologio locale scorre liscio; si corregge solo se si allontana
     const ora=now(),mio=S.pos+(S.play?(ora-S.at)/1000*S.vel:0);
@@ -194,7 +195,7 @@ function evento(e,d){
     const v=S.v;let m=d.m;if(!v)return;const k=Math.round(d.t/.016),g=v.second?.curve[k]||v.melody[k]||S.last;if(g){S.last=g;m+=12*Math.round((g-m)/12)}
     if(S.rec||S.allena){S.live.push({t:d.t,y:m});if(S.live.length>9000)S.live.splice(0,2000)}
   }
-  if(e==='job'){S.job=d;const m=MUTI.includes(d.kind);if(!m||(S.muto??=performance.now())&&performance.now()-S.muto>900){$('#barra').hidden=false;$('#barra-t').textContent=d.text;$('#barra b').style.width=d.f*100+'%'}}
+  if(e==='job'){const nuovo=!S.job;S.job=d;if(nuovo)ritardo();const m=MUTI.includes(d.kind);if(!m||(S.muto??=performance.now())&&performance.now()-S.muto>900){$('#barra').hidden=false;$('#barra-t').textContent=d.text;$('#barra b').style.width=d.f*100+'%'}}
   if(e==='job-end'){S.muto=null;finito(d)}
   if(e==='audio-error'){S.play=false;if(S.rifai)lasciaStare();else if(S.rec){S.rec=false;prova(()=>call('rec_stop'))}tasti();errore(d)}
   if(e==='tv')tvDice(d);

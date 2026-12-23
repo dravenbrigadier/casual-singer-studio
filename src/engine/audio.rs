@@ -63,7 +63,10 @@ impl F64 {
 }
 
 struct Shared {
-    deck: Mutex<(Arc<Deck>, Arc<Deck>)>, // attuale e precedente: la memoria non si libera nel tempo reale
+    /// Attuale e precedenti: la memoria non si libera mai nel tempo reale
+    deck: Mutex<(Arc<Deck>, Vec<Arc<Deck>>)>,
+    /// Durante le lavorazioni la voce in cuffia tace
+    quiet: AtomicBool,
     ver: AtomicU32,
     gain: [F32; 4],
     mon: F32,
@@ -101,7 +104,7 @@ pub enum Speed {
     /// Bassa latenza senza zittire le altre applicazioni; esclusiva se il driver non la offre
     #[default]
     Auto,
-    /// Come sopra, ma mai esclusiva: per il semplice ascolto
+    /// Solo ascolto: niente fretta, una scorta abbondante che regge anche le lavorazioni
     Gentle,
     Alone,
     Plain,
@@ -154,6 +157,7 @@ impl Audio {
     pub fn new(ui: Arc<dyn Ui>) -> Audio {
         let s = Arc::new(Shared {
             deck: Mutex::new(Default::default()),
+            quiet: AtomicBool::new(false),
             ver: AtomicU32::new(0),
             gain: [F32::new(), F32::new(), F32::new(), F32::new()],
             mon: F32::new(),
@@ -213,7 +217,7 @@ impl Audio {
         self.s.loops.store(d.again, Relaxed);
         if let Ok(mut g) = self.s.deck.lock() {
             let old = std::mem::replace(&mut g.0, Arc::new(d));
-            g.1 = old;
+            g.1.push(old);
         }
         self.s.ver.fetch_add(1, Relaxed);
     }
@@ -229,6 +233,13 @@ impl Audio {
         self.s.mon_space.store(SPACES.iter().position(|x| *x == space).unwrap_or(1) as u32, Relaxed);
         self.s.mon.set(g);
         self.s.mon_rev.set(rev);
+    }
+    /// La voce sta tornando in cuffia adesso: serve la strada veloce.
+    pub fn returning(&self) -> bool {
+        self.s.mon.get() > 1e-3 && !self.ways()[1].is_empty()
+    }
+    pub fn quiet(&self, on: bool) {
+        self.s.quiet.store(on, Relaxed);
     }
     pub fn pos(&self) -> f64 {
         let k = self.s.seek.get();
@@ -319,6 +330,19 @@ impl Audio {
     }
 }
 
+/// Interruzioni dell'audio contate finora.
+fn drops() -> u32 {
+    #[cfg(windows)]
+    return super::wasapi::DROPS.load(Relaxed);
+    #[cfg(not(windows))]
+    0
+}
+/// Il filo che la chiama cede il passo all'audio e all'interfaccia.
+pub fn humble() {
+    #[cfg(windows)]
+    super::wasapi::humble();
+}
+
 fn ticker(s: Arc<Shared>, ui: Arc<dyn Ui>) {
     let mut idle = 0;
     loop {
@@ -332,9 +356,24 @@ fn ticker(s: Arc<Shared>, ui: Arc<dyn Ui>) {
             s.play.store(false, Relaxed);
             ui.emit("audio-error", json!("Il dispositivo audio si è fermato. Ricollega la cuffia; se succede ancora, nelle Impostazioni scegli un altro Percorso."));
         }
+        // I vecchi brani che il flusso audio ha lasciato si liberano qui
+        if let Ok(mut d) = s.deck.try_lock() {
+            d.1.retain(|x| Arc::strong_count(x) > 1);
+        }
+        // Dove si è arrivati ad ascoltare, non dove si è arrivati a preparare
+        let mut pos = s.pos.get();
+        if p && s.seek.get().is_nan() {
+            if let Some((at, t)) = s.anchor.lock().ok().and_then(|a| *a) {
+                let now = Instant::now();
+                let d = if at >= now { -(at - now).as_secs_f64() } else { (now - at).as_secs_f64() };
+                if d.abs() < 0.3 {
+                    pos = (t + d * s.pace.get()).min(pos);
+                }
+            }
+        }
         idle = if p || r || l.iter().any(|v| *v > 1e-3) { 0 } else { idle + 1 };
         if idle < 20 {
-            ui.emit("tick", json!({ "pos": s.pos.get(), "play": p, "rec": r, "l": l[0], "r": l[1], "mic": l[2], "speed": s.pace.get(), "loop": s.loops.load(Relaxed), "laps": s.laps.load(Relaxed), "lag": s.lag.get(), "ended": s.ended.swap(false, Relaxed) }));
+            ui.emit("tick", json!({ "pos": pos, "drops": drops(), "play": p, "rec": r, "l": l[0], "r": l[1], "mic": l[2], "speed": s.pace.get(), "loop": s.loops.load(Relaxed), "laps": s.laps.load(Relaxed), "lag": s.lag.get(), "ended": s.ended.swap(false, Relaxed) }));
         }
     }
 }
@@ -352,8 +391,8 @@ fn control(rx: mpsc::Receiver<Cmd>, s: Arc<Shared>, tape: Arc<Mutex<Tape>>, ui: 
     let mut have: [Option<(String, Speed, String)>; 2] = [None, None];
     let same = |h: &Option<(String, Speed, String)>, name: &str, k: Speed, w: String, input: bool| -> Option<String> {
         let (n, q, real) = h.as_ref()?;
-        // La strada veloce va bene sia per cantare sia per ascoltare
-        let ok = n == name && (*q == k || (w == "veloce" && matches!(k, Speed::Auto | Speed::Gentle)));
+        // Per cantare serve la strada veloce, per ascoltare quella con la scorta
+        let ok = n == name && !w.is_empty() && *q == k;
         // Se si usa il dispositivo predefinito, Windows può averlo cambiato nel frattempo
         (ok && (!name.is_empty() || pick("", input).is_ok_and(|d| host_name(&d) == *real))).then(|| real.clone())
     };
@@ -427,7 +466,7 @@ fn ways(k: Speed) -> Vec<super::wasapi::Way> {
     use super::wasapi::Way::*;
     match k {
         Speed::Auto => vec![Quick, Alone, Plain],
-        Speed::Gentle => vec![Quick, Plain],
+        Speed::Gentle => vec![Calm, Plain],
         Speed::Alone => vec![Alone, Quick, Plain],
         Speed::Plain => vec![Plain],
     }
@@ -435,7 +474,7 @@ fn ways(k: Speed) -> Vec<super::wasapi::Way> {
 #[cfg(windows)]
 fn way_name(w: super::wasapi::Way) -> String {
     use super::wasapi::Way::*;
-    match w { Quick => "veloce", Alone => "esclusiva", Plain => "normale" }.into()
+    match w { Quick => "veloce", Alone => "esclusiva", Plain => "normale", Calm => "ascolto" }.into()
 }
 
 fn pick(name: &str, input: bool) -> Res<cpal::Device> {
@@ -634,7 +673,7 @@ fn player(s: Arc<Shared>, mon: Link, rate: usize) -> Box<dyn FnMut(&mut [[f32; 2
                 }
             }
             let rev = &mut rev[s.mon_space.load(Relaxed) as usize % SPACES.len()];
-            let (want, wrev) = (s.mon.get(), s.mon_rev.get());
+            let (want, wrev) = (if s.quiet.load(Relaxed) { 0. } else { s.mon.get() }, s.mon_rev.get());
             let (mut pl, mut pr) = (0f32, 0f32);
             for fr in o.iter_mut() {
                 let (mut l, mut r) = (0f32, 0f32);

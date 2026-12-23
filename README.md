@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.8.0-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
+  <img src="https://img.shields.io/badge/versione-0.8.1-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-7d5c8f?style=for-the-badge&labelColor=260d18&logo=rust&logoColor=white" alt="Rust e Tauri 2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Licenza MIT"></a>

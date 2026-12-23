@@ -44,7 +44,8 @@ pub fn delay(me: &Curve, guide: &Curve) -> f64 {
         }
         s
     };
-    (-60..=60).map(|k| k as f64 * 0.005).max_by(|a, b| (sim(*a) - a.abs() as f32).total_cmp(&(sim(*b) - b.abs() as f32))).unwrap_or(0.)
+    // Si cerca più lontano di quanto si corregga: se il punto giusto è oltre, non se ne inventa uno più vicino
+    (-120..=120).map(|k| k as f64 * 0.005).max_by(|a, b| (sim(*a) - a.abs() as f32).total_cmp(&(sim(*b) - b.abs() as f32))).unwrap_or(0.)
 }
 
 /// Quadri centrati, quadri cantati, quadri totali, ritardo dell'attacco (NaN se manca).

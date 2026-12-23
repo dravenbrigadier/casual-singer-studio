@@ -1,5 +1,12 @@
 # Novità
 
+## 0.8.1 (23 dicembre 2026)
+
+- **Niente più gracchi in cuffia durante le lavorazioni**, per esempio mentre toglie l'eco della stanza. La strada veloce, che ha una scorta d'audio di pochi millesimi, si usa solo quando canti o ti ascolti in cuffia; per il resto la scorta è molto più ampia. Durante i passaggi pesanti la voce in cuffia va in pausa e torna da sola.
+- Le lavorazioni lasciano la precedenza all'audio e all'interfaccia.
+- In «Cuffia e microfono» compare quante volte l'audio si è interrotto, se succede.
+- La correzione automatica del tempo poteva spostare la voce nel punto sbagliato e rovinare il voto: ora si applica solo se la ripresa migliora davvero.
+
 ## 0.8.0 (23 dicembre 2026)
 
 - **Serata**: una coda di canzoni con il nome di chi canta. A fine canzone il voto finisce in classifica e si passa al prossimo; si può ripetere. La coda e la classifica restano anche se chiudi il programma.

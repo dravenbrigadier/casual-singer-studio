@@ -142,6 +142,36 @@ fn main() -> Res<()> {
             println!("di nuovo {:?} in {:?}", x.output("", k), t.elapsed());
             println!("chiuso {:?} {:?}", x.input(None, k), x.ways());
         }
+        // Quante interruzioni mentre tutti i processori lavorano: strada veloce contro ascolto
+        "scorta" => {
+            struct Q(std::sync::Mutex<(u64, f64)>);
+            impl singer::engine::Ui for Q {
+                fn emit(&self, e: &str, v: serde_json::Value) {
+                    if e == "tick" { *self.0.lock().unwrap() = (v["drops"].as_u64().unwrap_or(0), v["pos"].as_f64().unwrap_or(0.)); }
+                    if e == "audio-error" { println!("{v}"); }
+                }
+            }
+            let q = std::sync::Arc::new(Q(Default::default()));
+            let x = audio::Audio::new(q.clone());
+            let t = singer::engine::melody::tone(57., 44100 * 60);
+            x.load(audio::Deck { t: [Some(std::sync::Arc::new(singer::engine::dsp::Stereo::from_mono(&t))), None, None, None], ..Default::default() });
+            for k in [audio::Speed::Gentle, audio::Speed::Auto, audio::Speed::Gentle] {
+                println!("{k:?}: {:?} {:?}", x.output("", k), x.ways()[0]);
+                x.seek(1.);
+                x.play();
+                for load in [0, 8] {
+                    let a = q.0.lock().unwrap().0;
+                    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    let h: Vec<_> = (0..load).map(|_| std::thread::spawn(move || { let mut s = 0u64; while std::time::Instant::now() < end { for i in 0..20000u64 { s = s.wrapping_mul(31).wrapping_add(i); } } s })).collect();
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    h.into_iter().for_each(|h| { let _ = h.join(); });
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let b = *q.0.lock().unwrap();
+                    println!("  {load} fili al lavoro: {} interruzioni, posizione {:.2}", b.0 - a, b.1);
+                }
+                x.pause();
+            }
+        }
         "delay" => {
             let c = |p: &str| pitch::detect(&codec::decode(Path::new(p))?.0.mono());
             let (x, y) = (c(&a[2])?, c(&a[3])?);
