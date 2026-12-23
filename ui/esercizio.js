@@ -34,6 +34,7 @@ P.fila=()=>{
   return `${gara}${s.lyrics.length&&!gara?'<button class="tasto piccolo" data-act="testo">Testo</button>':''}${orig}
     ${s.guide&&!gara&&(t||!r)?`<button class="tasto piccolo ${t&&t.up!==s.transpose?'oro':''}" data-act="tonalita">${!t?'Trova la tua tonalità':t.up===s.transpose?'Tonalità':`Per la tua voce: ${semi(t.up-s.transpose)}`}</button>`:''}
     ${s.midi&&!gara?'<button class="tasto piccolo" data-act="midi" title="Melodia, controcanto e velocità">MIDI</button>':''}
+    ${s.takes.length?'':'<button class="tasto piccolo" data-go="mix" title="Togli l\'eco, pulizia, intonazione: decidi prima di cantare">Scegli la lavorazione</button>'}
     <button class="tasto piccolo" data-act="cuffia">Cuffia e microfono</button>
     <button class="tasto piccolo" data-act="tv" aria-pressed="${!!S.tv}" title="Testo e melodia a schermo intero su un altro schermo">TV</button>
     <div class="legenda">${S.v.guideNotes.length?`<span><i style="background:${TINTE.melodia}"></i>Melodia</span>`:''}${S.v.lines.length?`<span><i style="background:${TINTE.contro};height:5px"></i>Controcanto</span>`:''}<span><i style="background:${TINTE.voce};height:4px"></i>La tua voce</span></div>`;

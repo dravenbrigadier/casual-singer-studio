@@ -170,6 +170,10 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 .ripasso li:hover{background:var(--velluto);color:var(--luce)}
 .ripasso span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ripasso b{font:800 19px/1 Insegna;color:var(--rosa)}
+/* passaggi della lavorazione */
+.esporta{justify-content:center;flex-wrap:wrap;gap:12px 16px;margin-top:6px}
+.passo{display:flex;flex-direction:column;gap:9px;padding-bottom:6px}.passo>b{font-weight:600}
+.passo .scelta button{flex:1}
 /* la serata */
 .serata{max-width:1200px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:64px;padding-top:16px}
 .serata .cima{display:flex;align-items:center;gap:16px;min-height:60px;margin-bottom:12px}.serata h1{font-size:36px;font-weight:800;letter-spacing:-.02em;flex:1}

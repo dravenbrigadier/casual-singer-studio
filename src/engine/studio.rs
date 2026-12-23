@@ -10,7 +10,7 @@ use super::{
     melody::{self, Key, Note},
     midi, models, onnx, part,
     pitch::{self, Curve},
-    project::{self, Library, Party, Second, Song, Take, Timbre},
+    project::{self, Auto, Library, Party, Plan, Second, Song, Take, Timbre},
     score,
     separate::{self, Mdx},
     tune::{self, Choir, Tune},
@@ -45,10 +45,12 @@ pub struct Settings {
     pub path: String,
     /// Estensione comoda di chi canta: nota più bassa e più alta (MIDI)
     pub range: Option<[f32; 2]>,
+    /// Lavorazione scelta per tutte le canzoni nuove
+    pub plan: Option<Plan>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new(), path: "auto".into(), range: None }
+        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new(), path: "auto".into(), range: None, plan: None }
     }
 }
 impl Settings {
@@ -359,7 +361,7 @@ impl Studio {
         }
         let o: midi::Opts = opt(a, "midi").unwrap_or(midi::Opts { melody: m.guess, harmony: m.harmony, ..Default::default() });
         let (base, guide, curve) = m.render(&o, 0, &part(p, 0.02, 0.85))?;
-        let name = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
+        let name = midi::mend(&path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default());
         let (mut title, mut artist) = (m.title.clone(), m.artist.clone());
         // Nei .kar il secondo titolo è spesso un indirizzo o la firma di chi ha scritto il file
         if artist.contains("www") || artist.contains('@') || artist.to_lowercase().contains("sequenc") {
@@ -386,6 +388,9 @@ impl Studio {
     }
     /// Scrive una canzone nuova; se qualcosa va storto non lascia resti.
     fn store(&self, mut song: Song, base: &Stereo, guide: Option<&Stereo>, curve: &Curve, midi: Option<&[u8]>) -> Res<String> {
+        if let Some(p) = &lock(&self.set).plan {
+            p.put(&mut song);
+        }
         let lib = self.lib();
         let (id, dir) = lib.create(&song.title, &song.artist)?;
         song.id = id.clone();
@@ -450,7 +455,7 @@ impl Studio {
         if x.len() > SR * 60 * 20 {
             return Err("Il file dura più di 20 minuti: serve una singola canzone.".into());
         }
-        let name = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
+        let name = midi::mend(&path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default());
         let ready = opt::<String>(a, "mode").as_deref() == Some("base");
         let (mut title, mut artist) = (tags.title.trim().to_string(), tags.artist.trim().to_string());
         if title.is_empty() {
@@ -967,11 +972,22 @@ impl Studio {
             let from = t.at - t.nudge as f64 / 1000.;
             t.score = Some(score::score(&c, &g, (from, from + t.len)));
         }
-        let mix = auto.then(|| {
-            let old = o.song.mix.clone();
+        let a = &o.song.auto;
+        let mix = (auto && (a.denoise || a.dereverb || a.shape)).then(|| {
+            let mut m = o.song.mix.clone();
             let g = o.sung().map(|g| g.mono());
-            // Restano le scelte di gusto: fader, ambiente e volume finale
-            Mix { voice_db: old.voice_db, base_db: old.base_db, choir_db: old.choir_db, reverb: old.reverb, space: old.space, echo: old.echo, warm: old.warm, loud: old.loud, ..fx::auto(&x, g.as_deref()) }
+            // Si tocca solo quello che è stato lasciato all'IA: il resto l'ha deciso chi canta
+            let n = fx::auto(&x, g.as_deref());
+            if a.denoise {
+                m.denoise = n.denoise;
+            }
+            if a.dereverb {
+                m.dereverb = n.dereverb;
+            }
+            if a.shape {
+                (m.tone, m.level, m.comp, m.deess, m.air) = (n.tone, n.level, n.comp, n.deess, n.air);
+            }
+            m
         });
         self.edit(|o| {
             if let Some(k) = o.song.takes.iter_mut().find(|k| k.id == id) {
@@ -1543,10 +1559,34 @@ impl Studio {
                 self.edit(|o| { let id = o.song.active; if let Some(t) = o.song.takes.iter_mut().find(|t| t.id == id) { t.nudge = ms.clamp(-1000., 1000.); } Ok(()) })?;
                 self.job("lavora", |me, p| me.finish(false, p))
             }
-            "auto" => self.job("ottimizza", |me, p| {
-                me.edit(|o| { o.song.tune = Tune::default(); Ok(()) })?;
-                me.finish(true, p)
-            }),
+            // `all`: l'IA riparte da zero e sceglie tutto; altrimenti solo quello che le è stato lasciato
+            "auto" => {
+                let all = opt(&a, "all").unwrap_or(true);
+                self.job("ottimizza", move |me, p| {
+                    if all {
+                        me.edit(|o| { o.song.tune = Tune::default(); o.song.auto = Auto::default(); Ok(()) })?;
+                    }
+                    me.finish(true, p)
+                })
+            }
+            // Le scelte di questa canzone valgono per le prossime e per quelle non ancora cantate
+            "plan_set" => {
+                let o = self.snapshot()?;
+                let p = Plan::of(&o.song);
+                self.save_set(|s| s.plan = Some(p.clone()))?;
+                let lib = self.lib();
+                let mut n = 0;
+                for id in lib.list().into_iter().map(|x| x.id).filter(|x| *x != o.song.id) {
+                    if let Ok(mut s) = lib.open(&id) {
+                        if s.takes.is_empty() {
+                            p.put(&mut s);
+                            lib.save(&s)?;
+                            n += 1;
+                        }
+                    }
+                }
+                Ok(json!({ "songs": n }))
+            }
             // Regolazioni: tune, mix, choirs, timbre
             "set" => {
                 let (t, m, c, b): (Option<Tune>, Option<Mix>, Option<Vec<Choir>>, Option<Timbre>) = (opt(&a, "tune"), opt(&a, "mix"), opt(&a, "choirs"), opt(&a, "timbre"));
@@ -1554,6 +1594,7 @@ impl Studio {
                     let g = &mut o.song;
                     if let Some(t) = t { g.tune = t; }
                     if let Some(m) = m { g.mix = m; }
+                    if let Some(x) = opt(&a, "auto") { g.auto = x; }
                     if let Some(c) = c { g.choirs = c; }
                     if let Some(b) = b { g.timbre = b; }
                     Ok(())

@@ -50,6 +50,39 @@ pub struct Timbre {
     /// 0..1: quanto il risultato somiglia al modello
     pub amount: f32,
 }
+/// Che cosa sceglie da sola l'IA dopo una ripresa. Quello che è stato deciso a mano non si tocca più.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Auto {
+    pub denoise: bool,
+    pub dereverb: bool,
+    /// Equilibrio, compressore, livello, sibilanti e aria
+    pub shape: bool,
+}
+impl Default for Auto {
+    fn default() -> Self {
+        Auto { denoise: true, dereverb: true, shape: true }
+    }
+}
+/// Le scelte di lavorazione da usare anche per le altre canzoni.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub auto: Auto,
+    pub mix: Mix,
+    pub tune: Tune,
+}
+impl Plan {
+    pub fn of(s: &Song) -> Plan {
+        Plan { auto: s.auto.clone(), mix: s.mix.clone(), tune: s.tune.clone() }
+    }
+    /// I volumi dipendono dalla canzone: restano i suoi.
+    pub fn put(&self, s: &mut Song) {
+        s.auto = self.auto.clone();
+        s.tune = self.tune.clone();
+        s.mix = Mix { voice_db: s.mix.voice_db, base_db: s.mix.base_db, choir_db: s.mix.choir_db, ..self.mix.clone() };
+    }
+}
 /// Il controcanto cantato da chi canta: un solo file lungo quanto il brano, che si riempie a tratti.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -87,6 +120,7 @@ pub struct Song {
     pub mix: Mix,
     pub choirs: Vec<Choir>,
     pub timbre: Timbre,
+    pub auto: Auto,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub second: Option<Second>,
     /// Com'era prima dell'ultima registrazione: il file è `seconda.prima.flac`
@@ -132,6 +166,8 @@ impl Library {
         let b = std::fs::read(self.dir(id)?.join("brano.json")).ctx("Canzone non trovata")?;
         let mut s: Song = serde_json::from_slice(&b).ctx("Il file della canzone è rovinato")?;
         s.id = id.into();
+        // Le canzoni aggiunte prima che il programma sapesse aggiustare i nomi
+        (s.title, s.artist) = (midi::mend(&s.title), midi::mend(&s.artist));
         Ok(s)
     }
     pub fn save(&self, s: &Song) -> Res<()> {

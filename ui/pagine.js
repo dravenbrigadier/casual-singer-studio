@@ -282,22 +282,60 @@ async function campioni(name){
 
 // ───────────────────────── Mix ─────────────────────────
 potF.loud=v=>v.toFixed(0)+' LUFS';
+/** I passaggi della voce. Si scelgono anche prima di cantare: quello deciso a mano l'IA non lo tocca più. */
+const LAVORI={
+  dereverb:{nome:'Togli l\'eco della stanza',cosa:'Il passaggio più lento. Se canti in una stanza che non rimbomba puoi spegnerlo.',pots:[['dereverb','Quanto',.4]]},
+  denoise:{nome:'Pulizia dal rumore',cosa:'Ventole, fruscio, traffico.',pots:[['denoise','Quanto',.5]]},
+  shape:{nome:'Equilibrio e dinamica',cosa:'Avvicina il timbro al disco e tiene la voce sempre in primo piano.',pots:[['tone','Equilibrio',.4],['comp','Compressore',.5],['level','Livella le frasi',.6],['deess','Sibilanti',.4],['air','Aria',.25]]}
+};
+const modo=k=>song().auto[k]?'ia':LAVORI[k].pots.every(([p])=>song().mix[p]<.005)?'no':'mano';
+P.lavora=()=>{
+  const s=song(),m=s.mix,voce=!!S.v.voice,seg=(k,ora,l)=>`<div class="scelta stretto" data-passo="${k}" role="group">${l.map(([v,n])=>`<button data-m="${v}" aria-pressed="${v===ora}">${n}</button>`).join('')}</div>`;
+  return `<section class="gruppo"><div class="riga"><h2>Lavorazione della voce</h2>${voce?'<button class="tasto piccolo spinta" data-act="ottimizza" title="L\'IA riascolta la ripresa e sceglie da capo tutte le regolazioni">Fai tu, IA</button>':''}</div>
+    ${Object.entries(LAVORI).map(([k,p])=>{const o=modo(k),manca=k==='dereverb'&&o==='ia'&&!has('eco');return `<div class="passo"><b>${p.nome}</b>${seg(k,o,[['no','Spento'],['ia','Decide l\'IA'],['mano','A mano']])}
+      ${o==='ia'&&voce&&!manca&&p.pots.every(([id])=>m[id]<.005)?'<p class="nota">L\'IA ha ascoltato la ripresa: qui non serve.</p>':o==='mano'||(o==='ia'&&voce&&!manca)?`<div class="pots ${p.pots.length>1?'doppi':''}">${p.pots.map(([id,n,def])=>pot({id,nome:n,v:m[id],def})).join('')}</div>`:`<p class="nota">${manca?'Ora non lavora: manca il modello, si scarica dalla pagina Modelli IA.':p.cosa}</p>`}</div>`}).join('')}
+    <div class="passo"><b>Intonazione</b>${seg('tune',s.tune.on?'si':'no',[['no','Spenta'],['si','Accesa']])}${s.tune.on&&voce?'<p class="nota">I dettagli sono nella pagina Intonazione.</p>':''}</div>
+    <button class="link" data-act="piano" style="align-self:start">Usa queste scelte anche per le altre canzoni</button></section>`;
+};
+P.spazio=()=>{const m=song().mix,q=(id,n,def)=>pot({id,nome:n,v:m[id],def});
+  return `<section class="gruppo"><h2>Spazio e calore</h2><div class="scelta" data-s="space">${AMBIENTI.map(([x,n])=>`<button data-v="${x}" aria-pressed="${m.space===x}">${n}</button>`).join('')}</div><div class="pots doppi">${q('reverb','Riverbero',.3)}${q('echo','Eco a tempo',.1)}${q('warm','Calore',.25)}</div></section>`};
+/** Cambia chi decide un passaggio: spento, l'IA, oppure a mano. */
+function cambiaPasso(k,v){
+  const s=song();
+  if(k==='tune'){s.tune.on=v==='si';regola('tune');return disegna()}
+  if(v===modo(k))return;
+  if(k==='dereverb'&&v!=='no'&&!has('eco'))return serveModello('eco');
+  s.auto[k]=v==='ia';
+  if(v==='no')LAVORI[k].pots.forEach(([p])=>s.mix[p]=0);
+  if(v==='mano'&&LAVORI[k].pots.every(([p])=>s.mix[p]<.005))LAVORI[k].pots.forEach(([p,,d])=>s.mix[p]=d);
+  disegna();
+  // Tornando all'IA la ripresa va riascoltata, altrimenti basta rifare il passaggio
+  prova(async()=>{await call('set',{auto:s.auto,mix:s.mix});if(s.takes.length){if(v==='ia'&&!S.job)await call('auto',{all:false});else lavora()}});
+}
+const AZ_PIANO=async()=>{const r=await prova(()=>call('plan_set'));if(r)avviso(`Fatto: valgono per le canzoni nuove${r.songs?` e per ${r.songs===1?'quella':'le '+r.songs} che non hai ancora cantato`:''}. Le canzoni già cantate restano come sono.`,'bene',9000)};
 P.mix={
-  html(){
-    if(!S.v.voice)return senzaVoce();const m=song().mix,cori=song().choirs.some(c=>c.on),q=(id,n,def)=>pot({id,nome:n,v:m[id],def});
-    return `<div class="mix"><section class="palco"><p class="intro">Trascina chi vuoi: in avanti si sente più forte, indietro più piano.${cori?' I cori si spostano anche a destra e a sinistra.':' Accendi una voce nella pagina Cori e salirà qui sul palco.'}</p>${Palco.html(song())}
-      ${cori?`<div style="width:min(100%,420px);align-self:center">${pot({id:'choir_db',nome:'Tutti i cori insieme',v:Math.max(-40,m.choir_db),min:-40,max:6,def:0,step:.5})}</div>`:''}</section>
-    <div class="colonna scorre">
-      <section class="gruppo"><h2>Spazio</h2><div class="scelta" data-s="space">${AMBIENTI.map(([x,n])=>`<button data-v="${x}" aria-pressed="${m.space===x}">${n}</button>`).join('')}</div><div class="pots doppi">${q('reverb','Riverbero',.3)}${q('echo','Eco a tempo',.1)}</div></section>
-      <section class="gruppo"><div class="riga"><h2>La tua voce</h2><button class="tasto piccolo spinta" data-act="ottimizza" title="Riascolta la ripresa e sceglie da sola intonazione, pulizia e dinamica">Fai tu, IA</button></div><div class="pots doppi">${q('denoise','Pulizia dal rumore',.5)}${q('dereverb','Togli l\'eco',0)}${q('tone','Equilibrio',.4)}${q('comp','Compressore',.5)}${q('level','Livella le frasi',.6)}${q('deess','Sibilanti',.4)}${q('warm','Calore',.25)}${q('air','Aria',.25)}</div></section>
-      <section class="gruppo"><h2>Canzone finita</h2><div class="pots doppi">${pot({id:'loud',nome:'Volume finale',v:m.loud,min:-20,max:-9,def:-14,step:1})}<label class="riga" style="font-weight:500">Battiti <input type="number" data-bpm min="40" max="240" step="0.5" value="${song().bpm}" style="width:92px"></label></div>
-      <div class="riga"><button class="tasto" data-act="video">Video karaoke</button><button class="tasto primo spinta" data-act="esporta">Esporta la canzone</button></div>
-      <div class="riga"><button class="link" data-act="esporta-base">Esporta solo la base</button><button class="link" data-act="esporta-voce">Esporta solo la voce</button></div></section></div></div>`;
+  prima(){
+    if(song().takes.length)return senzaVoce();
+    return `<div class="pagina due"><div class="vuoto"><h2>Scegli prima di cantare</h2><p>Decidi qui accanto quali passaggi fare. Appena finisci la ripresa il programma fa solo quelli, e potrai sempre cambiare idea.</p><button class="tasto primo" data-go="registra">Vai a cantare</button><button class="link" data-act="video">Oppure crea il video karaoke con la sola base</button></div>
+      <div class="colonna scorre">${P.lavora()}${P.spazio()}</div></div>`;
   },
-  lega(r){if(!S.v.voice)return P.legaTono(r);
+  html(){
+    if(!S.v.voice)return this.prima();const m=song().mix,cori=song().choirs.some(c=>c.on);
+    return `<div class="mix"><section class="palco"><p class="intro">Trascina chi vuoi: in avanti si sente più forte, indietro più piano.${cori?' I cori si spostano anche a destra e a sinistra.':' Accendi una voce nella pagina Cori e salirà qui sul palco.'}</p>${Palco.html(song())}
+      ${cori?`<div style="width:min(100%,420px);align-self:center">${pot({id:'choir_db',nome:'Tutti i cori insieme',v:Math.max(-40,m.choir_db),min:-40,max:6,def:0,step:.5})}</div>`:''}
+      <div class="riga esporta"><button class="link" data-act="esporta-base" title="Esporta solo la base">Solo la base</button><button class="link" data-act="esporta-voce" title="Esporta solo la tua voce">Solo la voce</button><button class="tasto" data-act="video">Video karaoke</button><button class="tasto primo" data-act="esporta">Esporta la canzone</button></div></section>
+    <div class="colonna scorre">
+      ${P.lavora()}
+      ${P.spazio()}
+      <section class="gruppo"><h2>Canzone finita</h2><div class="pots doppi">${pot({id:'loud',nome:'Volume finale',v:m.loud,min:-20,max:-9,def:-14,step:1})}<label class="riga" style="font-weight:500">Battiti <input type="number" data-bpm min="40" max="240" step="0.5" value="${song().bpm}" style="width:92px"></label></div></section></div></div>`;
+  },
+  lega(r){if(S.v.voice)
     Palco.lega(r,song(),(p,fine)=>{if(p.coro){Object.assign(song().choirs[p.i],{gain:p.v,pan:p.pan});if(fine)regola('choirs')}else volume(p.id==='base'?0:2,p.v,fine)});
-    pots(r,(k,v,fine)=>{if(k==='choir_db')return volume(3,v<=-40?-60:v,fine);song().mix[k]=v;if(fine){if(k==='dereverb'&&v>0&&!has('eco')){song().mix.dereverb=0;disegna();return serveModello('eco')}regola('mix',k==='loud')}});
-    r.addEventListener('click',e=>{const b=e.target.closest('button[data-v]');if(b){song().mix.space=b.dataset.v;$$('[data-s=space] button',r).forEach(x=>x.setAttribute('aria-pressed',x===b));regola('mix')}});
+    pots(r,(k,v,fine)=>{if(k==='choir_db')return volume(3,v<=-40?-60:v,fine);song().mix[k]=v;if(fine){if(k==='dereverb'&&v>0&&!has('eco')){song().mix.dereverb=0;disegna();return serveModello('eco')}
+      // Chi muove un cursore ha deciso: da qui in poi l'IA non lo cambia
+      const p=Object.keys(LAVORI).find(p=>LAVORI[p].pots.some(x=>x[0]===k)),prima=p&&modo(p);if(p&&song().auto[p]){song().auto[p]=false;regola('auto',true)}
+      regola('mix',k==='loud');if(p&&modo(p)!==prima||p&&!$(`[data-passo=${p}] [data-m=mano][aria-pressed=true]`,r))disegna()}});
+    r.addEventListener('click',e=>{const c=e.target.closest('button[data-m]');if(c)return cambiaPasso(c.closest('[data-passo]').dataset.passo,c.dataset.m);const b=e.target.closest('button[data-v]');if(b){song().mix.space=b.dataset.v;$$('[data-s=space] button',r).forEach(x=>x.setAttribute('aria-pressed',x===b));regola('mix')}});
     r.onchange=e=>{if('bpm'in e.target.dataset)prova(async()=>{S.v=await call('bpm',{bpm:+e.target.value||100});lavora()})}}
 };
 potF.choir_db=v=>v<=-40?'muto':(v>0?'+':'')+v.toFixed(1).replace('.',',')+' dB';

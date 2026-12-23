@@ -1,5 +1,13 @@
 # Novità
 
+## 0.9.0 (23 dicembre 2026)
+
+- **Decidi tu la lavorazione, anche prima di cantare.** Nella pagina Mix ogni passaggio si può spegnere, lasciare all'IA o regolare a mano: togliere l'eco della stanza, pulire dal rumore, equilibrio e dinamica, intonazione. Quello che è spento non viene proprio eseguito.
+- Quello che hai scelto a mano resta: una ripresa nuova non lo cambia più.
+- «Usa queste scelte anche per le altre canzoni» le applica alle canzoni nuove e a quelle non ancora cantate.
+- Accenti a posto nei nomi dei file rovinati («CentocittÖ» diventa «Centocittà») e nei testi dei vecchi karaoke scritti con gli alfabeti di DOS e Mac.
+- I tasti per esportare sono sotto il palco, sempre in vista.
+
 ## 0.8.1 (23 dicembre 2026)
 
 - **Niente più gracchi in cuffia durante le lavorazioni**, per esempio mentre toglie l'eco della stanza. La strada veloce, che ha una scorta d'audio di pochi millesimi, si usa solo quando canti o ti ascolti in cuffia; per il resto la scorta è molto più ampia. Durante i passaggi pesanti la voce in cuffia va in pausa e torna da sola.

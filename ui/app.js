@@ -123,6 +123,7 @@ const AZ={
   misura:async()=>{if(await chiedi('Misurare il ritardo','Alza il volume, appoggia un auricolare al microfono e tienilo fermo: sentirai otto colpi in sei secondi. Così la voce registrata cadrà esattamente a tempo con la base.','Comincia'))prova(()=>call('measure'))},
   'note-reset':()=>prova(()=>call('notes_reset')),
   ottimizza:()=>prova(()=>call('auto')),
+  piano:()=>AZ_PIANO(),
   esporta:()=>esporta('mix'),'esporta-base':()=>esporta('base'),'esporta-voce':()=>esporta('voce'),
   'modelli-tutti':()=>prova(()=>call('model_get',{ids:S.models.filter(m=>!m.here).map(m=>m.id)})),
   officina:()=>prova(()=>call('voice_install')),

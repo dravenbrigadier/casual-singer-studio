@@ -73,13 +73,70 @@ pub fn is_midi(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mid", "midi", "kar", "rmi"].contains(&e.to_lowercase().as_str()))
 }
 
-/// I vecchi file usano la codifica di Windows, quelli recenti UTF-8.
-fn text(b: &[u8]) -> String {
-    const HI: [char; 32] = ['€', ' ', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', ' ', 'Ž', ' ', ' ', '\'', '\'', '"', '"', '•', '–', '—', '˜', '™', 'š', '›', 'œ', ' ', 'ž', 'Ÿ'];
-    match std::str::from_utf8(b) {
-        Ok(s) => s.replace('\0', ""),
-        Err(_) => b.iter().filter(|c| **c != 0).map(|c| if (0x80..0xa0).contains(c) { HI[*c as usize - 0x80] } else { *c as char }).collect(),
+/// Le lettere accentate italiane nei tre alfabeti che si trovano nei vecchi file: Windows, DOS e Mac.
+const ACCENTS: [(char, u8, u8, u8); 13] = [
+    ('à', 0xe0, 0x85, 0x88), ('è', 0xe8, 0x8a, 0x8f), ('é', 0xe9, 0x82, 0x8e), ('ì', 0xec, 0x8d, 0x93), ('ò', 0xf2, 0x95, 0x98), ('ù', 0xf9, 0x97, 0x9d),
+    ('À', 0xc0, 0xb7, 0xcb), ('È', 0xc8, 0xd4, 0xe9), ('É', 0xc9, 0x90, 0x83), ('Ì', 0xcc, 0xde, 0xed), ('Ò', 0xd2, 0xe3, 0xf1), ('Ù', 0xd9, 0xeb, 0xf4), ('\'', 0x92, 0xef, 0xd5),
+];
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Windows,
+    Dos,
+    Mac,
+}
+/// Quale alfabeto usa il file: quello in cui i caratteri speciali diventano lettere italiane attaccate a una parola.
+fn page<'a>(all: impl Iterator<Item = &'a [u8]>) -> Page {
+    let mut n = [0; 3];
+    for b in all.filter(|b| std::str::from_utf8(b).is_err()) {
+        for (i, c) in b.iter().enumerate().filter(|c| *c.1 > 127) {
+            // Nei karaoke una sillaba può essere il solo accento
+            let near = b.len() == 1 || i > 0 && b[i - 1].is_ascii_alphabetic() || b.get(i + 1).is_none_or(|x| !x.is_ascii_digit());
+            for a in ACCENTS.iter().filter(|_| near) {
+                n[0] += (a.1 == *c) as i32;
+                n[1] += (a.2 == *c) as i32;
+                n[2] += (a.3 == *c) as i32;
+            }
+        }
     }
+    if n[1] > n[0] && n[1] >= n[2] { Page::Dos } else if n[2] > n[0] { Page::Mac } else { Page::Windows }
+}
+fn text(b: &[u8], p: Page) -> String {
+    const HI: [char; 32] = ['€', ' ', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', ' ', 'Ž', ' ', ' ', '\'', '\'', '"', '"', '•', '–', '—', '˜', '™', 'š', '›', 'œ', ' ', 'ž', 'Ÿ'];
+    if let Ok(s) = std::str::from_utf8(b) {
+        return s.replace('\0', "");
+    }
+    b.iter().filter(|c| **c != 0).map(|c| {
+        let k = ACCENTS.iter().find(|a| *c > 127 && match p { Page::Windows => a.1, Page::Dos => a.2, Page::Mac => a.3 } == *c);
+        match k {
+            Some(a) => a.0,
+            None if (0x80..0xa0).contains(c) => HI[*c as usize - 0x80],
+            None => *c as char,
+        }
+    }).collect()
+}
+/// Rimette gli accenti nei nomi di file rovinati passando da un computer all'altro («CentocittÖ» → «Centocittà»).
+/// Agisce solo davanti a un indizio sicuro, per non toccare i nomi stranieri.
+pub fn mend(s: &str) -> String {
+    const BAD: [(char, char); 12] = [('Ö', 'à'), ('ä', 'è'), ('Ç', 'é'), ('ç', 'ì'), ('ï', 'ò'), ('ó', 'ù'), ('∑', 'À'), ('‘', 'È'), ('ê', 'É'), ('ﬁ', 'Ì'), ('„', 'Ò'), ('Î', 'Ù')];
+    let c: Vec<char> = s.chars().collect();
+    let letter = |i: Option<usize>| i.and_then(|i| c.get(i)).is_some_and(|c| c.is_alphabetic());
+    let sure = (0..c.len()).any(|i| {
+        let (a, b) = (letter(i.checked_sub(1)), letter(Some(i + 1)));
+        let low = i > 0 && c[i - 1].is_lowercase();
+        match c[i] {
+            // Una maiuscola accentata in fondo a una parola minuscola non esiste
+            'Ö' | 'Ç' => low && !b,
+            'ä' | 'ç' | 'ï' => low && !b,
+            // Una virgoletta aperta da sola, tra due spazi
+            '‘' => !a && c.get(i + 1).is_none_or(|x| *x == ' ' || *x == '\''),
+            '∑' => true,
+            _ => false,
+        }
+    });
+    if !sure {
+        return s.into();
+    }
+    c.iter().map(|c| BAD.iter().find(|b| b.0 == *c).map_or(*c, |b| b.1)).collect()
 }
 
 const GM: [&str; 16] = ["Pianoforte", "Percussione intonata", "Organo", "Chitarra", "Basso", "Archi", "Coro e insieme", "Ottoni", "Ance", "Flauti", "Sintetizzatore solista", "Tappeto", "Effetti sintetici", "Strumento etnico", "Percussioni", "Effetti sonori"];
@@ -122,6 +179,10 @@ pub fn parse(data: &[u8]) -> Res<Song> {
         m.1 + (k - m.0) as f64 * m.2
     };
 
+    let pg = page(smf.tracks.iter().flatten().filter_map(|e| match e.kind {
+        TrackEventKind::Meta(MetaMessage::TrackName(b) | MetaMessage::Lyric(b) | MetaMessage::Text(b)) => Some(b),
+        _ => None,
+    }));
     let mut ev: Vec<Ev> = vec![];
     let mut notes: Vec<(Part, Vec<Note>)> = vec![];
     let mut names: Vec<String> = vec![];
@@ -169,10 +230,10 @@ pub fn parse(data: &[u8]) -> Res<Song> {
                         _ => {}
                     }
                 }
-                TrackEventKind::Meta(MetaMessage::TrackName(b)) if name.is_empty() => name = text(b).trim().into(),
-                TrackEventKind::Meta(MetaMessage::Lyric(b)) => lyr.push((s, text(b))),
+                TrackEventKind::Meta(MetaMessage::TrackName(b)) if name.is_empty() => name = text(b, pg).trim().into(),
+                TrackEventKind::Meta(MetaMessage::Lyric(b)) => lyr.push((s, text(b, pg))),
                 TrackEventKind::Meta(MetaMessage::Text(b)) => {
-                    let x = text(b);
+                    let x = text(b, pg);
                     match x.strip_prefix("@T") {
                         Some(r) if title.is_empty() => title = r.trim().into(),
                         Some(r) if artist.is_empty() => artist = r.trim().into(),
@@ -562,6 +623,21 @@ pub mod tests {
         assert!(rate_harmony(p, &pad, "", &mel, false) < 1.);
         assert!(rate_harmony(p, &pad, "Vocoder", &mel, false) >= 1. && rate_harmony(p, &pad, "", &mel, true) >= 1.);
         assert!(rate_harmony(Part { ch: 6, ..p }, &own, "", &mel, true) < 1.);
+    }
+    #[test]
+    fn accenti_dei_vecchi_file() {
+        for (b, p) in [(&b"citt\xe0 perch\xe9 \xe8"[..], Page::Windows), (b"citt\x85 perch\x82 \x8a", Page::Dos), (b"citt\x88 perch\x8e \x8f", Page::Mac)] {
+            assert_eq!(page([b].into_iter()), p);
+            assert_eq!(text(b, p), "città perché è");
+        }
+        assert_eq!(text("già".as_bytes(), Page::Dos), "già");
+        for (a, b) in [("CentocittÖ", "Centocittà"), ("Million Reasons (TonalitÖ Uomo)", "Million Reasons (Tonalità Uomo)"), ("Ligabue - Non ‘ Tempo Per Noi", "Ligabue - Non È Tempo Per Noi"), ("Perchä no pió", "Perchè no più")] {
+            assert_eq!(mend(a), b);
+        }
+        // I nomi stranieri e le virgolette vere restano come sono
+        for a in ["Motörhead", "Österreich", "Mötley Crüe", "Corazón partió", "Garçon", "Für Elise", "‘Heroes’", "Beyoncé - Déjà Vu", "Città vuota", "Rock 'n' Roll"] {
+            assert_eq!(mend(a), a);
+        }
     }
     #[test]
     fn altri_modi_di_scrivere_il_testo() {
