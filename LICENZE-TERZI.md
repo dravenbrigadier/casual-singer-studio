@@ -16,6 +16,9 @@ Casual Singer Studio è distribuito con licenza MIT. Contiene o scarica i compon
 | [GeneralUser GS](https://www.schristiancollins.com/generaluser) 2.0.3 | suoni per i MIDI | GeneralUser GS License 2.0, S. Christian Collins |
 | [RustySynth](https://github.com/sinshu/rustysynth) | sintetizzatore MIDI | MIT, Nobuaki Tanaka |
 | Freeverb, di Jezar at Dreampoint | algoritmo di riverbero, riscritto in Rust | pubblico dominio |
+| [OpenH264](https://github.com/cisco/openh264), tramite openh264-rs | compressione dei video, compilata dai sorgenti | BSD a 2 clausole, Cisco Systems (testo sotto) |
+| [rust-motion-aacenc](https://github.com/sjkim1127/rust-motion) | audio AAC dei video | MIT oppure Apache 2.0; tabelle in MPL 2.0 |
+| [fontdue](https://github.com/mooman219/fontdue), [mp4](https://github.com/alfg/mp4-rust) | scritte e file MP4 | MIT |
 | [Symphonia](https://github.com/pdeljanov/Symphonia) | lettura dei file audio | MPL 2.0 |
 | [Tauri](https://tauri.app/) e le librerie Rust in `Cargo.toml` | finestra e motore | MIT oppure Apache 2.0, salvo dove indicato |
 | Caratteri Red Hat Display e Red Hat Text | interfaccia | SIL Open Font License 1.1 |
@@ -23,6 +26,34 @@ Casual Singer Studio è distribuito con licenza MIT. Contiene o scarica i compon
 Gli avvisi di ONNX Runtime e la licenza di GeneralUser GS sono in `licenze/`, quelli dei caratteri in `ui/fonts/`.
 
 I sorgenti completi, con le versioni esatte in `Cargo.lock`, permettono di ricompilare il programma con una versione diversa di LAME.
+
+### Licenza di OpenH264
+
+```
+Copyright (c) 2013, Cisco Systems
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Scaricati su richiesta
 

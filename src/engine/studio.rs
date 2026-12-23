@@ -10,11 +10,11 @@ use super::{
     melody::{self, Key, Note},
     midi, models, onnx, part,
     pitch::{self, Curve},
-    project::{self, Library, Second, Song, Take, Timbre},
+    project::{self, Library, Party, Second, Song, Take, Timbre},
     score,
     separate::{self, Mdx},
     tune::{self, Choir, Tune},
-    update, voice, Ctx, Prog, Res, Ui, SR, STOP,
+    update, video, voice, Ctx, Prog, Res, Ui, SR, STOP,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -630,7 +630,7 @@ impl Studio {
         // La ripresa si salva subito, prima di qualsiasi elaborazione
         codec::keep(&self.lib().take_path(&o.song.id, id)?, &Stereo::from_mono(&x))?;
         self.edit(|o| {
-            o.song.takes.push(Take { id, name: format!("Ripresa {id}"), when: project::now(), at, len, transpose: o.song.transpose, clipped: t.clipped, ..Default::default() });
+            o.song.takes.push(Take { id, name: format!("Ripresa {id}"), singer: mode.strip_prefix("canzone:").unwrap_or_default().chars().take(40).collect(), when: project::now(), at, len, transpose: o.song.transpose, clipped: t.clipped, ..Default::default() });
             o.song.active = id;
             Ok(())
         })?;
@@ -681,7 +681,7 @@ impl Studio {
         let name = if again { old.name.clone() } else { format!("{}{MARK}", old.name) };
         self.edit(|o| {
             let notes = old.notes.iter().filter(|e| { let m = 0.5 * (e.start + e.end); m < from || m >= to }).cloned().collect();
-            o.song.takes.push(Take { id, name, when: project::now(), at: i as f64 / SR as f64, len: (j - i) as f64 / SR as f64, transpose: o.song.transpose, clipped: old.clipped || new.clipped, notes, ..Default::default() });
+            o.song.takes.push(Take { id, name, when: project::now(), at: i as f64 / SR as f64, len: (j - i) as f64 / SR as f64, transpose: o.song.transpose, clipped: old.clipped || new.clipped, notes, singer: old.singer.clone(), ..Default::default() });
             o.song.active = id;
             Ok(())
         })?;
@@ -1127,11 +1127,24 @@ impl Studio {
         Ok(json!({}))
     }
 
-    fn export(&self, path: &Path, what: &str, p: Prog) -> Res<Value> {
+    /// Video karaoke. `what`: "mix" con la mia voce, "base" per farlo cantare ad altri.
+    fn video(&self, path: &Path, what: &str, vote: bool, singer: &str, p: Prog) -> Res<Value> {
         let o = self.snapshot()?;
-        let t = Tags { title: o.song.title.clone(), artist: o.song.artist.clone() };
-        p(0.1, "Preparo il master")?;
-        let y = match what {
+        p(0.01, "Preparo l'audio del video")?;
+        let y = Self::sound(&o, what)?;
+        let s = &o.song;
+        let mine = what != "base";
+        let t = s.takes.iter().find(|t| t.id == s.active);
+        video::export(path, &video::Scene {
+            title: s.title.clone(), artist: s.artist.clone(), singer: singer.trim().into(), lines: s.lyrics.clone(),
+            guide: if s.guide { melody::notes(&o.melody) } else { vec![] }, harmony: o.lines.iter().flat_map(melody::notes).collect(),
+            sung: mine.then(|| (*o.work.sung).clone()), score: t.filter(|_| vote && mine).and_then(|t| t.score.as_ref()).map(|v| v.total), dur: o.base.len() as f64 / SR as f64,
+        }, &y, &part(p, 0.05, 1.))?;
+        Ok(json!({ "path": path, "video": true }))
+    }
+    /// Il suono da esportare: canzone finita, solo base o solo voce.
+    fn sound(o: &Open, what: &str) -> Res<Stereo> {
+        Ok(match what {
             "base" => {
                 let mut b = (*o.base).clone();
                 if b.peak() > 0.99 {
@@ -1150,7 +1163,13 @@ impl Studio {
                 v
             }
             _ => fx::mixdown(&o.base, Some(o.work.voice.as_ref().ok_or("Registra prima la tua voce.")?), o.work.choir.as_deref(), &o.song.mix),
-        };
+        })
+    }
+    fn export(&self, path: &Path, what: &str, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let t = Tags { title: o.song.title.clone(), artist: o.song.artist.clone() };
+        p(0.1, "Preparo il master")?;
+        let y = Self::sound(&o, what)?;
         p(0.6, "Scrivo il file")?;
         codec::export(path, &y, &t)?;
         Ok(json!({ "path": path, "lufs": (fx::loudness(&y) * 10.).round() / 10. }))
@@ -1291,7 +1310,7 @@ impl Studio {
                 }
                 self.audio.gain(2, 0.);
                 self.audio.gain(3, 0.);
-                *lock(&self.rec) = Some("canzone".into());
+                *lock(&self.rec) = Some(format!("canzone:{}", opt::<String>(&a, "singer").unwrap_or_default()));
                 self.audio.record(arg(&a, "from")?, arg(&a, "count")?, o.song.bpm);
                 Ok(Value::Null)
             }
@@ -1584,6 +1603,20 @@ impl Studio {
             "export" => {
                 let (p, w) = (PathBuf::from(s("path")?), s("what")?);
                 self.job("esporta", move |me, g| me.export(&p, &w, g))
+            }
+
+            "video" => {
+                let (f, w, n) = (PathBuf::from(s("path")?), s("what")?, opt::<String>(&a, "singer").unwrap_or_default());
+                let v = opt(&a, "vote").unwrap_or(false);
+                self.job("esporta", move |me, g| me.video(&f, &w, v, &n, g))
+            }
+            // La serata la guida l'interfaccia; qui si conserva tra un avvio e l'altro
+            "party" => Ok(std::fs::read(self.conf.join("serata.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!(Party::default()))),
+            "party_set" => {
+                let v: Party = arg(&a, "party")?;
+                let b = serde_json::to_vec(&v).ctx("Serata")?;
+                codec::write_atomic(&self.conf.join("serata.json"), |w| std::io::Write::write_all(w, &b))?;
+                Ok(json!(v))
             }
 
             "models" => Ok(self.model_list()),

@@ -112,7 +112,7 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 .scaletta{max-width:1040px;margin:0 auto;display:flex;flex-direction:column;min-height:100%}
 .scaletta .cima{display:flex;align-items:end;gap:12px;padding:16px 0 22px}
 .scaletta h1{font-size:44px;font-weight:800;letter-spacing:-.02em;flex:1}
-.brano{display:grid;grid-template-columns:minmax(0,1fr) 64px 110px 74px 44px;gap:20px;align-items:center;min-height:84px;padding:8px 14px 8px 22px;margin:0 -22px;border-radius:20px;cursor:pointer;position:relative}
+.brano{display:grid;grid-template-columns:minmax(0,1fr) 64px 110px 74px 44px 44px;gap:16px;align-items:center;min-height:84px;padding:8px 14px 8px 22px;margin:0 -22px;border-radius:20px;cursor:pointer;position:relative}
 .brano+.brano::before{content:"";position:absolute;left:22px;right:22px;top:0;height:1px;background:var(--velluto-c)}
 .brano:hover,.brano:hover+.brano{--n:0}.brano:hover::before,.brano:hover+.brano::before{opacity:0}
 .brano:hover{background:var(--velluto)}
@@ -170,6 +170,21 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 .ripasso li:hover{background:var(--velluto);color:var(--luce)}
 .ripasso span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ripasso b{font:800 19px/1 Insegna;color:var(--rosa)}
+/* la serata */
+.serata{max-width:1200px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:64px;padding-top:16px}
+.serata .cima{display:flex;align-items:center;gap:16px;min-height:60px;margin-bottom:12px}.serata h1{font-size:36px;font-weight:800;letter-spacing:-.02em;flex:1}
+.serata ol,.serata ul{list-style:none;padding:0}
+.coda li{display:grid;grid-template-columns:minmax(90px,.7fr) minmax(0,1fr) 36px 36px 36px;gap:6px;align-items:center;min-height:56px;padding:0 8px 0 18px;margin-left:-18px;border-radius:20px}
+.coda li:first-child{background:var(--velluto-c)}.coda li:first-child b{color:var(--oro)}
+.coda b,.classifica b{font:700 21px/1.2 Insegna;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.coda span{color:var(--cipria);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.coda button{width:36px;height:36px;border-radius:50%;color:var(--tenue)}.coda button:hover:not(:disabled){background:var(--orlo);color:var(--luce)}.coda button:disabled{opacity:.25}
+.aggiungi{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1fr) auto;gap:10px;margin-top:22px}
+.classifica li{display:grid;grid-template-columns:26px minmax(0,1fr) auto 64px;gap:12px;align-items:center;min-height:56px}
+.classifica i{font-style:normal;color:var(--tenue)}.classifica span{color:var(--tenue)}.classifica strong{font:800 32px/1 Insegna;text-align:right}
+.classifica .primo strong{color:var(--oro)}
+.serata details{margin:18px 0}.serata summary{cursor:pointer;color:var(--cipria);min-height:32px}
+.serata details li{display:flex;gap:12px;min-height:34px;align-items:center;color:var(--cipria)}.serata details span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* controcanto cantato */
 .pillole select{min-height:34px;padding:3px 10px;border-radius:17px;background:var(--velluto-c);border-color:#0000}
 .coro.tua{grid-column:1/-1;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:20px}.coro.tua .tasto{padding:6px 26px}
@@ -221,7 +236,7 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 #banco{background:var(--sipario);display:grid;align-items:center;padding:0 28px;gap:24px;z-index:2}
 body[data-p=registra] #banco{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);height:134px}
 body:not([data-p=registra]) #banco{grid-template-columns:auto minmax(0,1fr) auto;height:96px;background:var(--buio)}
-body:not([data-song]) #banco,body:is([data-p=canzoni],[data-p=modelli],[data-p=opzioni]):not(.suona) #banco{display:none}
+body:not([data-song]) #banco,body:is([data-p=canzoni],[data-p=modelli],[data-p=opzioni],[data-p=serata]):not(.suona) #banco{display:none}
 body[data-p=registra] #livelli,body:not([data-p=registra]) :is(#ritorno,#b-rec){display:none}
 body:not([data-p=registra]) #trasporto{order:-1}
 #linea{display:flex;align-items:center;gap:18px;min-width:0}
@@ -269,6 +284,6 @@ dialog label.c{display:grid;gap:6px;font-weight:500}
 .testi{display:flex;flex-direction:column;gap:7px;max-height:46vh;overflow:auto;padding:3px;scrollbar-width:thin;scrollbar-color:var(--orlo) transparent}
 .testi div{display:grid;grid-template-columns:64px 1fr auto;gap:8px;align-items:center}
 .testi .t{color:var(--oro);text-align:left;font-variant-numeric:tabular-nums}
-@media (max-width:1260px){#nav button{padding:0 14px}.due{grid-template-columns:minmax(0,1fr) 310px;gap:24px}.mix{grid-template-columns:minmax(0,1fr) 390px;gap:24px}#ritorno .corsoio{grid-template-columns:146px 1fr 56px;gap:10px}.canta.esiti{grid-template-columns:minmax(0,1fr) 260px}}
+@media (max-width:1260px){#testa{grid-template-columns:minmax(150px,1fr) auto auto auto}#nav button{padding:0 12px}#dx button{padding:0 9px}.due{grid-template-columns:minmax(0,1fr) 310px;gap:24px}.mix{grid-template-columns:minmax(0,1fr) 390px;gap:24px}#ritorno .corsoio{grid-template-columns:146px 1fr 56px;gap:10px}.canta.esiti{grid-template-columns:minmax(0,1fr) 260px}}
 @media (max-height:780px){body[data-p=registra] #banco{height:112px}#trasporto #b-rec{width:74px;height:74px}.voto .n{font-size:68px}.mix .colonna{justify-content:flex-start}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

@@ -2,7 +2,7 @@
 'use strict';
 const song=()=>S.v?.song;
 const W=T?.window.getCurrentWindow();
-let carta,ora=-2,votoT,conta,riletto=0;
+let finale=null,carta,ora=-2,votoT,conta,riletto=0;
 const stato=s=>{document.body.dataset.stato=s};
 const ritmo=()=>performance.now();
 async function rileggi(){
@@ -42,13 +42,20 @@ function mostraVoto(t){
   $('#voto').classList.remove('lavora');stato('voto');
   $('#dice').textContent=s.total>=90?'Fantastico!':s.total>=75?'Bravissimo!':s.total>=55?'Bene, si può fare ancora meglio':'La prossima andrà meglio';
   const da=ritmo();conta=setInterval(()=>{const f=Math.min(1,(ritmo()-da)/1400);$('#punti').textContent=Math.round(s.total*(1-Math.pow(1-f,3)));if(f===1)clearInterval(conta)},33);
-  votoT=setTimeout(()=>stato('testo'),20000);
+  // In una serata il voto resta finché non tocca al prossimo
+  votoT=setTimeout(()=>{if(finale)mostraFinale(finale);else if(!$('#poi').textContent)stato('testo')},finale?9000:20000);
 }
+/** La classifica della serata. */
+function mostraFinale(l){finale=null;clearTimeout(votoT);$('#finale ol').innerHTML=l.slice(0,7).map((x,i)=>`<li><i>${i+1}</i><span>${esc(x.nome)}</span><strong>${x.media??'–'}</strong></li>`).join('');stato('finale')}
 function evento(e,d){
   if(e==='tv'&&d.vedi)rileggi();
+  if(e==='tv'&&d.turno){clearTimeout(votoT);finale=null;$('#poi').textContent='';$('#chi').textContent=d.turno.nome;$('#tocca').textContent='Tocca '+aChi(d.turno.nome).split(' ')[0];$('#cosa').textContent=d.turno.titolo;stato('turno')}
+  if(e==='tv'&&d.poi)$('#poi').textContent=`Poi tocca ${aChi(d.poi.nome)}, ${d.poi.titolo}`;
+  if(e==='tv'&&d.classifica)mostraFinale(d.classifica);
+  if(e==='tv'&&d.fine){finale=d.fine;if(document.body.dataset.stato!=='voto')mostraFinale(finale);else{clearTimeout(votoT);votoT=setTimeout(()=>finale&&mostraFinale(finale),9000)}}
   if(e==='tick'){
     const now=ritmo(),mio=S.pos+(S.play?(now-S.at)/1000*(S.vel||1):0);S.vel=d.speed||1;
-    if(d.play&&!S.play){S.live=[];if(document.body.dataset.stato==='voto'){clearTimeout(votoT);stato('testo')}}
+    if(d.play&&!S.play){S.live=[];if(['voto','turno','finale'].includes(document.body.dataset.stato)){clearTimeout(votoT);finale=null;$('#poi').textContent='';stato('testo')}}
     if(d.laps!==S.giri){S.giri=d.laps;S.live=[]}
     S.play=d.play;S.pos=!d.play||Math.abs(mio-d.pos)>.06?d.pos:mio+(d.pos-mio)*.1;S.at=now;S.sporco=4;
     if(S.rec!==d.rec){S.rec=d.rec;document.body.classList.toggle('canta',d.rec)}
@@ -66,4 +73,4 @@ let mT;addEventListener('mousemove',()=>{document.body.classList.add('mouse');cl
 addEventListener('keydown',e=>{if(e.key==='Escape')W?W.close():window.close();if(['Space','KeyR'].includes(e.code)&&!e.repeat){e.preventDefault();call('tv',{tasto:e.code}).catch(()=>{})}});
 addEventListener('dblclick',async()=>{if(W)W.setFullscreen(!await W.isFullscreen())});
 addEventListener('contextmenu',e=>e.preventDefault());
-(async()=>{await Api.listen(evento);await Promise.all([['500','Testo'],['700','Insegna'],['800','Insegna']].map(([w,f])=>document.fonts.load(`${w} 14px ${f}`))).catch(()=>{});await rileggi();requestAnimationFrame(giro)})();
+(async()=>{await Api.listen(evento);await Promise.all([['500','Testo'],['700','Insegna'],['800','Insegna']].map(([w,f])=>document.fonts.load(`${w} 14px ${f}`))).catch(()=>{});await rileggi();call('tv',{ciao:true}).catch(()=>{});requestAnimationFrame(giro)})();

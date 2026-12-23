@@ -17,6 +17,7 @@ pub mod separate;
 pub mod studio;
 pub mod tune;
 pub mod update;
+pub mod video;
 pub mod voice;
 #[cfg(windows)]
 pub mod wasapi;

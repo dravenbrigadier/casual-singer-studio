@@ -57,7 +57,7 @@ AZ.tv=async()=>{
     await Api.tv('apri',i);S.tv=true;fila();
   });
 };
-function tvDice(d){if(d.chiusa){S.tv=false;fila()}
+function tvDice(d){if(d.ciao)tvTurno();if(d.chiusa){S.tv=false;fila()}
   if(d.tasto&&!$('#dlg').open){if(d.tasto==='Space')S.rec?rec():play();if(d.tasto==='KeyR')rec()}}
 /** La TV rilegge la canzone quando cambia. */
 function tvSegui(){if(S.tvVista!==S.v){S.tvVista=S.v;if(S.tv)call('tv',{vedi:true}).catch(()=>{})}}

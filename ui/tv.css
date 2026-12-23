@@ -17,9 +17,16 @@ body.tv.mouse{cursor:default}
 #pronti i.via{background:var(--velluto-c)}
 .tv .corsia{grid-column:auto}
 .tv section{position:fixed;inset:0;display:none;place-content:center;justify-items:center;text-align:center;background:var(--sipario)}
-.tv[data-stato=attesa] #attesa,.tv[data-stato=voto] #voto{display:grid}
+.tv[data-stato=attesa] #attesa,.tv[data-stato=voto] #voto,.tv[data-stato=turno] #turno,.tv[data-stato=finale] #finale{display:grid}
 #attesa{gap:3vh}#attesa img{width:24vh;height:24vh}
 #attesa h1{font-size:9vh;font-weight:800;letter-spacing:-.025em}#attesa p{font-size:3.4vh;color:var(--tenue)}
 #punti{font:800 46vh/.9 Insegna;color:var(--oro);letter-spacing:-.04em}
 #voto.lavora #punti{font-size:9vh;color:var(--luce);letter-spacing:-.02em}
 #dice{font-size:4vh;color:var(--cipria);margin-top:4vh}
+#poi{font-size:4vh;margin-top:5vh;font-weight:600}
+#turno p{font-size:5vh;color:var(--tenue)}#turno #chi{font-size:min(24vh,13vw);font-weight:800;letter-spacing:-.03em;line-height:1.1;color:var(--oro)}#turno #cosa{color:var(--luce);font:700 6vh Insegna;margin-top:2vh}
+#finale h1{font-size:8vh;font-weight:800;margin-bottom:4vh}
+#finale ol{list-style:none;padding:0;width:min(70vw,130vh);display:grid;gap:1.4vh}
+#finale li{display:grid;grid-template-columns:8vh 1fr auto;align-items:center;gap:3vh;font:700 5.4vh/1.3 Insegna;text-align:left}
+#finale li i{font-style:normal;color:var(--tenue)}#finale li strong{font-weight:800;font-size:7vh}
+#finale li:first-child{font-size:7.6vh}#finale li:first-child strong{color:var(--oro);font-size:12vh;line-height:1}

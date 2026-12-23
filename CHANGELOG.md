@@ -1,5 +1,12 @@
 # Novità
 
+## 0.8.0 (23 dicembre 2026)
+
+- **Serata**: una coda di canzoni con il nome di chi canta. A fine canzone il voto finisce in classifica e si passa al prossimo; si può ripetere. La coda e la classifica restano anche se chiudi il programma.
+- Sulla TV compaiono chi tocca, il voto, chi viene dopo e la classifica finale.
+- **Video karaoke**: un file MP4 in Full HD con il testo che scorre a tempo, le note e il voto. Con la tua voce, oppure con la sola base per farlo cantare ad altri.
+- Se il programma sta ancora lavorando una ripresa vecchia, il tasto rosso non aspetta più: si canta subito.
+
 ## 0.7.0 (23 dicembre 2026)
 
 - **Il controcanto lo canti tu**: una seconda voce registrata sopra la prima, un tratto alla volta. Segui la linea scritta nel MIDI, una terza, una sesta oppure una linea libera; la puoi sentire in cuffia e vedere sullo schermo. Il programma la pulisce, la intona e la mette sul palco del mix. L'ultima registrazione si può annullare.

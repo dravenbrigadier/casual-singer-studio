@@ -76,6 +76,7 @@ async function finito(j){
     case'meglio':avviso('Unite le frasi migliori: '+[...new Set(d.from)].join(', ')+'.','bene');break;
   }
   await ricarica();
+  if(j.kind==='ripresa'&&S.turno){haCantato();fila()}
   if(S.ancora){S.ancora=false;lavora()}
 }
 async function ricarica(){
@@ -93,17 +94,23 @@ const cerca=t=>{if(S.rec)return;
   if(S.allena&&(t<S.frase.from-.5||t>S.frase.to+.4)){fineAllena(t).then(fila);return}
   S.pos=Math.max(0,t);S.at=performance.now();S.sporco=4;call('seek',{t:S.pos}).catch(()=>{})};
 async function play(){if(!S.v||S.rec)return;await prova(()=>call(S.play?'pause':'play'))}
+/** La lavorazione di una ripresa vecchia non deve far aspettare chi vuole cantare: si ferma e si rifà dopo. */
+async function libera(){
+  if(!MUTI.includes(S.job?.kind))return;S.ancora=false;call('cancel').catch(()=>{});
+  for(let i=0;i<100&&S.job;i++)await new Promise(r=>setTimeout(r,50));
+}
 async function rec(){
   if(!S.v)return;
   if(S.rec){
     // Fermarsi prima della fine della frase vuol dire lasciarla com'era
     if(S.rifai&&S.pos<S.rifai.to-.15)return lasciaStare();
     S.rec=false;tasti();if(due())fila();if(!await prova(async()=>{await call('rec_stop');return true})&&S.rifai){S.frase=S.rifai;S.rifai=null;fila()}return}
+  await libera();
   if(S.job)return errore('C\'è un lavoro in corso: aspetta che finisca, poi registra.');
   if(S.page!=='registra')vai('registra');
   if(S.frase||S.fatta||S.allena)await lascia();
   S.live=[];const d=due();
-  await prova(async()=>{let from=S.pos;if(from>song().dur-2)from=0;S.da=from;await call('mic',{on:true});ritorno();await call('fader',{i:1,db:d?lineaDb():S.orig??-60});await call(d?'second_rec':'rec',{from,count:S.set.s.count});S.rec=true;tasti();if(d)fila()});
+  await prova(async()=>{let from=S.pos;if(from>song().dur-2)from=0;S.da=from;await call('mic',{on:true});ritorno();await call('fader',{i:1,db:d?lineaDb():S.orig??-60});await call(d?'second_rec':'rec',{from,count:S.set.s.count,singer:!d&&S.turno&&S.turno.song===song().id?S.turno.singer:''});S.rec=true;tasti();if(d||S.turno)fila()});
 }
 function tasti(){document.body.classList.toggle('suona',S.play);$('#b-play').classList.toggle('giu',S.play&&!S.rec);$('#b-rec').classList.toggle('giu',S.rec);$('#b-play').setAttribute('aria-label',S.play?'Ferma':'Ascolta');$('#b-rec').setAttribute('aria-label',S.rec?'Ferma la registrazione':'Registra')}
 
@@ -235,7 +242,7 @@ const apertura=(()=>{
 (async()=>{
   await Api.listen(evento);
   const i=await call('init').catch(e=>{errore(e);return null});
-  if(i){Object.assign(S,{version:i.version,songs:i.songs,set:i.settings,models:i.models,voice:i.voice,link:i.link,choirs:i.choirs});if(i.open){S.v=i.open}}
+  if(i){Object.assign(S,{version:i.version,songs:i.songs,set:i.settings,models:i.models,voice:i.voice,link:i.link,choirs:i.choirs});if(i.open){S.v=i.open}S.party=await call('party').catch(()=>S.party)}
   await Promise.all([['400','Testo'],['500','Testo'],['600','Testo'],['700','Insegna'],['800','Insegna']].map(([w,f])=>document.fonts.load(`${w} 14px ${f}`))).catch(()=>{});disegna();banco();tasti();requestAnimationFrame(giro);await apertura.pronta();
   if(i?.updated)avviso(`Aggiornato alla versione ${i.version}.`,'bene');
   if(i?.engine.error)errore(i.engine.error);

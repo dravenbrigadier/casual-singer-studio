@@ -30,9 +30,10 @@ P.fila=()=>{
   if(S.allena){const a=S.allena;return `${testo(f.testo)}<div class="scelta stretto" role="group" aria-label="Velocità">${[60,75,90,100].map(v=>`<button data-vel="${v}" aria-pressed="${a.speed===v}">${v}%</button>`).join('')}</div>${breve}${ripresa()?'<button class="tasto piccolo" data-e="rifai">Rifai questa frase</button>':''}<strong data-dice></strong><button class="tasto piccolo oro spinta" data-e="basta">Fine</button>`}
   if(f)return `${testo(f.testo)}<button class="tasto piccolo" data-e="allena">Allenati</button>${ripresa()?'<button class="tasto piccolo" data-e="rifai">Rifai questa frase</button>':''}${breve}${x}`;
   const t=S.v.fit,r=S.set.s.range;
-  return `${s.lyrics.length?'<button class="tasto piccolo" data-act="testo">Testo</button>':''}${orig}
-    ${s.guide&&(t||!r)?`<button class="tasto piccolo ${t&&t.up!==s.transpose?'oro':''}" data-act="tonalita">${!t?'Trova la tua tonalità':t.up===s.transpose?'Tonalità':`Per la tua voce: ${semi(t.up-s.transpose)}`}</button>`:''}
-    ${s.midi?'<button class="tasto piccolo" data-act="midi" title="Melodia, controcanto e velocità">MIDI</button>':''}
+  const gara=P.filaSerata();
+  return `${gara}${s.lyrics.length&&!gara?'<button class="tasto piccolo" data-act="testo">Testo</button>':''}${orig}
+    ${s.guide&&!gara&&(t||!r)?`<button class="tasto piccolo ${t&&t.up!==s.transpose?'oro':''}" data-act="tonalita">${!t?'Trova la tua tonalità':t.up===s.transpose?'Tonalità':`Per la tua voce: ${semi(t.up-s.transpose)}`}</button>`:''}
+    ${s.midi&&!gara?'<button class="tasto piccolo" data-act="midi" title="Melodia, controcanto e velocità">MIDI</button>':''}
     <button class="tasto piccolo" data-act="cuffia">Cuffia e microfono</button>
     <button class="tasto piccolo" data-act="tv" aria-pressed="${!!S.tv}" title="Testo e melodia a schermo intero su un altro schermo">TV</button>
     <div class="legenda">${S.v.guideNotes.length?`<span><i style="background:${TINTE.melodia}"></i>Melodia</span>`:''}${S.v.lines.length?`<span><i style="background:${TINTE.contro};height:5px"></i>Controcanto</span>`:''}<span><i style="background:${TINTE.voce};height:4px"></i>La tua voce</span></div>`;

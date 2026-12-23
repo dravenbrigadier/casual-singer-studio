@@ -11,12 +11,12 @@ P.canzoni={
     ${n?S.songs.map(s=>{const t=s.takes.filter(t=>t.score).sort((a,b)=>b.score.total-a.score.total)[0];return `<div class="brano" role="button" tabindex="0" data-song="${esc(s.id)}">
       <div style="min-width:0"><b>${esc(s.title)}</b><small>${esc(s.artist||(s.midi?'Karaoke MIDI':s.guide?'':'Base già pronta'))}</small></div>
       <span>${mmss(s.dur)}</span><span>${s.takes.length===1?'1 ripresa':s.takes.length?s.takes.length+' riprese':'da cantare'}</span><span class="punti" ${t?'title="Il punteggio migliore"':''}>${t?t.score.total:''}</span>
-      <button class="menu" data-menu="${esc(s.id)}" aria-label="Rinomina o elimina ${esc(s.title)}">⋯</button></div>`}).join('')
+      <button class="menu" data-coda="${esc(s.id)}" title="Metti in coda per la serata" aria-label="Metti in coda ${esc(s.title)}">+</button><button class="menu" data-menu="${esc(s.id)}" aria-label="Rinomina o elimina ${esc(s.title)}">⋯</button></div>`}).join('')
     :'<div class="vuoto"><h2>Con che canzone cominciamo?</h2><p>Scegli un file audio o un karaoke MIDI, oppure trascinalo qui. Puoi anche partire da un link.</p><div class="riga" style="justify-content:center"><button class="tasto primo" data-act="nuova">Scegli una canzone</button><button class="tasto" data-act="link">Da un link</button></div></div>'}
     </div></div>`;
   },
   lega(r){
-    r.onclick=e=>{const m=e.target.closest('[data-menu]'),s=e.target.closest('[data-song]');if(m)menuCanzone(m.dataset.menu);else if(s)apri(s.dataset.song)};
+    r.onclick=e=>{const m=e.target.closest('[data-menu]'),s=e.target.closest('[data-song]'),q=e.target.closest('[data-coda]');if(q)metti(q.dataset.coda);else if(m)menuCanzone(m.dataset.menu);else if(s)apri(s.dataset.song)};
     r.onkeydown=e=>{if(e.key==='Enter'&&e.target.dataset.song)apri(e.target.dataset.song)};
   }
 };
@@ -31,7 +31,7 @@ async function menuCanzone(id){
 }
 async function elimina(s){
   if(!await chiedi(`Eliminare «${s.title}»?`,`Si cancellano la base e ${s.takes.length===1?'la ripresa registrata':`le ${s.takes.length} riprese registrate`}. Il file originale della canzone e i brani già esportati restano. Non si può annullare.`,'Elimina',true))return;
-  prova(async()=>{const o=song()?.id===s.id;S.songs=await call('delete',{id:s.id});if(o)S.v=null;disegna()});
+  prova(async()=>{const o=song()?.id===s.id;S.songs=await call('delete',{id:s.id});if(S.party.queue.some(x=>x.song===s.id)){S.party.queue=S.party.queue.filter(x=>x.song!==s.id);salvaSerata()}if(o)S.v=null;disegna()});
 }
 const MIDI=['mid','midi','kar','rmi'];
 const SCELTE=()=>`<div class="opz">
@@ -140,7 +140,7 @@ P.voto=()=>{
 const FORTE='<p class="nota" style="color:var(--rosa)">Il microfono era troppo forte: abbassa il volume di ingresso o allontanati un po\'.</p>';
 P.riprese=()=>{
   const s=song();
-  return `<ul class="riprese">${[...s.takes].filter(t=>!(S.fatta?.again&&t.id===S.fatta.prev)).reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(t.name)}</b>${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
+  return `<ul class="riprese">${[...s.takes].filter(t=>!(S.fatta?.again&&t.id===S.fatta.prev)).reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(t.singer?`${t.singer}, ${t.name.toLowerCase()}`:t.name)}</b>${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
   ${s.guide&&s.takes.filter(t=>t.score&&t.name!=='Il meglio').length>1?'<button class="tasto" data-act="meglio" title="Per ogni frase prende la ripresa cantata meglio">Unisci le frasi migliori</button>':''}${S.v.voice&&!due()?`<button class="tasto" data-act="seconda">${s.second?'Riprendi il controcanto':'Canta il controcanto'}</button>`:''}`;
 };
 P.legaRiprese=r=>r.addEventListener('click',async e=>{
@@ -227,7 +227,7 @@ P.legaTono=r=>{
   r.addEventListener('change',e=>{if('k'in e.target.dataset){const[t,m]=e.target.value.split(',');prova(()=>call('key',{tonic:+t,minor:m==='1'}))}});
   r.addEventListener('click',e=>{const b=e.target.closest('[data-tr]');if(b)prova(()=>call('transpose',{n:song().transpose+ +b.dataset.tr}))});
 };
-const senzaVoce=()=>`<div class="pagina due"><div class="vuoto">${song().takes.length?'<h2>Preparo la ripresa</h2><p>Ancora un momento: la voce sta passando per pulizia, intonazione e mix.</p>':'<h2>Prima canta</h2><p>Registra una ripresa: qui troverai la tua voce, già lavorata, da ritoccare come vuoi.</p><button class="tasto primo" data-go="registra">Vai a cantare</button>'}</div><div class="colonna scorre">${P.tonalita()}</div></div>`;
+const senzaVoce=()=>`<div class="pagina due"><div class="vuoto">${song().takes.length?'<h2>Preparo la ripresa</h2><p>Ancora un momento: la voce sta passando per pulizia, intonazione e mix.</p>':'<h2>Prima canta</h2><p>Registra una ripresa: qui troverai la tua voce, già lavorata, da ritoccare come vuoi.</p><button class="tasto primo" data-go="registra">Vai a cantare</button>'}${song().takes.length?'':'<button class="link" data-act="video">Oppure crea il video karaoke con la sola base</button>'}</div><div class="colonna scorre">${P.tonalita()}</div></div>`;
 
 // ───────────────────────── Cori ─────────────────────────
 const CORI={midi1:['Controcanto','1'],midi2:['Controcanto','2'],midi3:['Controcanto','3'],'terza+':['Terza','sopra'],'terza-':['Terza','sotto'],'quinta+':['Quinta','sopra'],'sesta-':['Sesta','sotto'],'ottava+':['Ottava','sopra'],'ottava-':['Ottava','sotto'],'doppia':['Voce','doppia']};
@@ -289,9 +289,9 @@ P.mix={
       ${cori?`<div style="width:min(100%,420px);align-self:center">${pot({id:'choir_db',nome:'Tutti i cori insieme',v:Math.max(-40,m.choir_db),min:-40,max:6,def:0,step:.5})}</div>`:''}</section>
     <div class="colonna scorre">
       <section class="gruppo"><h2>Spazio</h2><div class="scelta" data-s="space">${AMBIENTI.map(([x,n])=>`<button data-v="${x}" aria-pressed="${m.space===x}">${n}</button>`).join('')}</div><div class="pots doppi">${q('reverb','Riverbero',.3)}${q('echo','Eco a tempo',.1)}</div></section>
-      <section class="gruppo"><h2>La tua voce</h2><div class="pots doppi">${q('denoise','Pulizia dal rumore',.5)}${q('dereverb','Togli l\'eco',0)}${q('tone','Equilibrio',.4)}${q('comp','Compressore',.5)}${q('level','Livella le frasi',.6)}${q('deess','Sibilanti',.4)}${q('warm','Calore',.25)}${q('air','Aria',.25)}</div></section>
+      <section class="gruppo"><div class="riga"><h2>La tua voce</h2><button class="tasto piccolo spinta" data-act="ottimizza" title="Riascolta la ripresa e sceglie da sola intonazione, pulizia e dinamica">Fai tu, IA</button></div><div class="pots doppi">${q('denoise','Pulizia dal rumore',.5)}${q('dereverb','Togli l\'eco',0)}${q('tone','Equilibrio',.4)}${q('comp','Compressore',.5)}${q('level','Livella le frasi',.6)}${q('deess','Sibilanti',.4)}${q('warm','Calore',.25)}${q('air','Aria',.25)}</div></section>
       <section class="gruppo"><h2>Canzone finita</h2><div class="pots doppi">${pot({id:'loud',nome:'Volume finale',v:m.loud,min:-20,max:-9,def:-14,step:1})}<label class="riga" style="font-weight:500">Battiti <input type="number" data-bpm min="40" max="240" step="0.5" value="${song().bpm}" style="width:92px"></label></div>
-      <div class="riga"><button class="tasto" data-act="ottimizza" title="Riascolta la ripresa e sceglie da sola intonazione, pulizia e dinamica">Fai tu, IA</button><button class="tasto primo spinta" data-act="esporta">Esporta la canzone</button></div>
+      <div class="riga"><button class="tasto" data-act="video">Video karaoke</button><button class="tasto primo spinta" data-act="esporta">Esporta la canzone</button></div>
       <div class="riga"><button class="link" data-act="esporta-base">Esporta solo la base</button><button class="link" data-act="esporta-voce">Esporta solo la voce</button></div></section></div></div>`;
   },
   lega(r){if(!S.v.voice)return P.legaTono(r);

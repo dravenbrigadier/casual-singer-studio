@@ -21,6 +21,27 @@ pub struct Take {
     pub score: Option<Score>,
     /// Note modificate a mano
     pub notes: Vec<Note>,
+    /// Chi canta, se la ripresa è di una serata
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub singer: String,
+}
+/// La serata: chi deve cantare, chi ha cantato, e i nomi già usati.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Party {
+    pub queue: Vec<Turn>,
+    pub done: Vec<Turn>,
+    pub names: Vec<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    pub id: u32,
+    pub song: String,
+    pub title: String,
+    pub singer: String,
+    /// Voto, quando ha cantato e la canzone ha la melodia
+    pub score: Option<u32>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]

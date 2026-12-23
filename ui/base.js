@@ -30,6 +30,8 @@ const AMBIENTI=[['stanza','Stanza'],['piastra','Piastra'],['sala','Sala'],['free
 const nome=m=>NOTE[((Math.round(m)%12)+12)%12]+(Math.floor(Math.round(m)/12)-2);
 const mmss=t=>{t=Math.max(0,t||0);return Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')};
 const has=id=>S.models.some(m=>m.id===id&&m.here);
+/** «a Marco», ma «ad Anna». */
+const aChi=n=>(/^[aàá]/i.test(n)?'ad ':'a ')+n;
 const mb=n=>n>=1e9?(n/1e9).toFixed(1).replace('.',',')+' GB':Math.round(n/1e6)+' MB';
 
 function avviso(t,tipo='',ms=6500){
