@@ -1,5 +1,11 @@
 # Novità
 
+## 0.6.0 (23 dicembre 2026)
+
+- **La tonalità giusta per te**: tieni una nota bassa e una alta, e per ogni canzone con la melodia il programma consiglia di quanto spostare la base.
+- **Da ripassare**: accanto al punteggio compaiono le tre frasi riuscite peggio. Scegline una, o clicca una riga del testo, e **allenati**: la frase gira da sola, anche rallentata al 60, 75 o 90% senza cambiare tonalità, con un voto a ogni giro.
+- **Rifare una sola frase**: parte la rincorsa con la tua voce di prima, ricanti il tratto e il resto della ripresa non cambia. Si riascolta subito, con il voto prima e dopo, e si può tornare com'era. La ripresa di partenza resta.
+
 ## 0.5.2 (22 dicembre 2026)
 
 - Corretto: dopo l'aggiornamento il desktop e il menu Start mostravano ancora l'icona vecchia.

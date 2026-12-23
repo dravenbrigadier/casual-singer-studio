@@ -24,6 +24,8 @@ class Carta{
     if(!naturali){const st=this.span>40?10:this.span>16?5:1;for(let t=Math.ceil(this.t0/st)*st;t<this.t0+this.span;t+=st){const x=this.x(t);g.strokeStyle=TINTE.riga;g.beginPath();g.moveTo(x,0);g.lineTo(x,h);g.stroke()}}
     g.save();g.beginPath();g.rect(this.L,0,w-this.L,h);g.clip();
   }
+  /** Mette in luce un tratto del brano. */
+  tratto(a,b){const g=this.g,x=this.x(a),y=this.x(b);g.fillStyle='#fff3e80f';g.fillRect(x,0,y-x,this.h)}
   linea(c,col,l,dash){
     const g=this.g,a=Math.max(0,Math.floor(this.t0/.016)),b=Math.min(c.length,Math.ceil((this.t0+this.span)/.016));g.strokeStyle=col;g.lineWidth=l;g.lineJoin=g.lineCap='round';g.setLineDash(dash||[]);g.beginPath();let on=false,p=0;
     for(let i=a;i<b;i++){const m=c[i];if(!m||(on&&Math.abs(m-p)>4)){on=false;if(!m)continue}const x=this.x(i*.016),y=this.y(m);on?g.lineTo(x,y):g.moveTo(x,y);on=true;p=m}

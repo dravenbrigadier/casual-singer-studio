@@ -1,6 +1,6 @@
 [package]
 name = "casual-singer-studio"
-version = "0.5.2"
+version = "0.6.0"
 description = "Casual Singer Studio - cantare su una base e rifinire la voce con l'IA locale"
 authors = ["Stefano Alessandri"]
 license = "MIT"

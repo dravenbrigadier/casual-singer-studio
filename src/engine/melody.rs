@@ -230,6 +230,42 @@ pub fn phrases(c: &Curve, gap: f64) -> Vec<(f64, f64)> {
     out.iter().filter(|p| p.1 - p.0 > 8).map(|p| (p.0 as f64 * STEP, (p.1 + 1) as f64 * STEP)).collect()
 }
 
+/// Di quanto spostare una canzone perché stia nella voce di chi canta.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Fit {
+    /// Semitoni da dare alla base
+    pub up: i32,
+    /// Ottave tra la melodia e la voce (chi canta un'ottava sotto: -1)
+    pub oct: i32,
+    /// Estremi della melodia originale, senza le note di passaggio
+    pub low: f32,
+    pub high: f32,
+    /// Parte della melodia che resta fuori, da 0 a 1: prima e dopo lo spostamento
+    pub out: [f32; 2],
+}
+/// `n`: note della melodia originale; `voice`: nota più bassa e più alta comode.
+pub fn fit(n: &[Note], voice: [f32; 2]) -> Option<Fit> {
+    let mut v: Vec<(f32, f32)> = n.iter().map(|n| (n.midi, (n.end - n.start) as f32)).collect();
+    let tot: f32 = v.iter().map(|x| x.1).sum();
+    if tot < 1. || voice[1] - voice[0] < 3. {
+        return None;
+    }
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let at = |q: f32| {
+        let mut s = 0.;
+        v.iter().find(|x| { s += x.1; s >= q * tot }).map_or(v[v.len() - 1].0, |x| x.0)
+    };
+    // Una nota troppo alta si sforza, una troppo bassa si perde: la prima pesa di più
+    let cost = |k: i32| v.iter().map(|x| { let m = x.0 + k as f32; x.1 * (2. * (m - voice[1] - 0.3).max(0.) + (voice[0] - 0.3 - m).max(0.)) }).sum::<f32>() / tot;
+    let out = |k: i32| v.iter().filter(|x| { let m = x.0 + k as f32; m > voice[1] + 0.5 || m < voice[0] - 0.5 }).map(|x| x.1).sum::<f32>() / tot;
+    let best = |t: i32| (-3..=2).map(|o| (cost(t + 12 * o) + 0.02 * o.abs() as f32, o)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0., 0));
+    let (c0, o0) = best(0);
+    // Meno si sposta la base, meglio suona: ogni semitono deve meritarselo
+    let (c, up, oct) = (-6..=6).map(|t: i32| { let (c, o) = best(t); (c + 0.05 * t.abs() as f32, t, o) }).min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let (up, oct) = if c0 - c < 0.02 { (0, o0) } else { (up, oct) };
+    Some(Fit { up, oct, low: at(0.03), high: at(0.97), out: [out(12 * o0), out(up + 12 * oct)] })
+}
+
 /// Un tono puro di riferimento, usato nelle prove.
 pub fn tone(m: f32, n: usize) -> Vec<f32> {
     (0..n).map(|i| (std::f32::consts::TAU * midi_hz(m) * i as f32 / SR as f32).sin() * 0.3).collect()
@@ -240,6 +276,20 @@ mod tests {
     use super::*;
     fn curve(v: &[(f32, usize)]) -> Curve {
         Curve { midi: v.iter().flat_map(|(m, n)| std::iter::repeat_n(*m, *n)).collect() }
+    }
+    #[test]
+    fn trova_la_tonalita_per_la_voce() {
+        let n = |a: &[f32]| a.iter().enumerate().map(|(i, m)| Note { start: i as f64, end: i as f64 + 0.9, midi: *m, to: *m, edited: false }).collect::<Vec<_>>();
+        let song = n(&[60., 62., 64., 67., 69., 72., 71., 67., 64., 60.]);
+        // Ci sta già: non si tocca
+        assert_eq!(fit(&song, [55., 74.]).map(|f| (f.up, f.oct)), Some((0, 0)));
+        // Voce maschile un'ottava sotto, stessa tonalità
+        assert_eq!(fit(&song, [46., 62.]).map(|f| (f.up, f.oct)), Some((0, -1)));
+        // La nota più alta non arriva: si abbassa quanto basta
+        let f = fit(&song, [55., 69.]).unwrap();
+        assert_eq!((f.up, f.oct), (-3, 0));
+        assert!(f.out[0] > 0.15 && f.out[1] < 0.01, "{f:?}");
+        assert!(fit(&n(&[60.]), [40., 60.]).is_none());
     }
     #[test]
     fn divide_le_note() {

@@ -42,10 +42,12 @@ pub struct Settings {
     pub last_version: String,
     /// Percorso audio: "auto", "esclusiva", "normale"
     pub path: String,
+    /// Estensione comoda di chi canta: nota più bassa e più alta (MIDI)
+    pub range: Option<[f32; 2]>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new(), path: "auto".into() }
+        Settings { out: String::new(), mic: String::new(), delay: HashMap::new(), gpu: true, library: String::new(), count: 4, auto_update: true, last_check: 0, last_version: String::new(), path: "auto".into(), range: None }
     }
 }
 impl Settings {
@@ -134,6 +136,18 @@ fn lifted(c: &Curve, n: i32) -> Curve {
 }
 fn moved(k: Key, n: i32) -> Key {
     Key { tonic: (k.tonic as i32 + n).rem_euclid(12) as u8, ..k }
+}
+
+/// Cambia la durata senza cambiare la tonalità.
+fn stretched(s: &Stereo, len: usize) -> Stereo {
+    let mut st = signalsmith_stretch::Stretch::preset_default(2, SR as u32);
+    let x: Vec<f32> = s.l.iter().zip(&s.r).flat_map(|(a, b)| [*a, *b]).collect();
+    let mut y = vec![0f32; len * 2];
+    if !st.exact(&x, &mut y) {
+        return s.clone();
+    }
+    let (l, r) = y.chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+    Stereo::new(l, r)
 }
 
 /// Alza o abbassa la base di `n` semitoni senza cambiarne la durata.
@@ -452,7 +466,7 @@ impl Studio {
     }
     fn load_deck(&self) {
         if let Some(o) = lock(&self.open).as_ref() {
-            self.audio.load(Deck { t: [Some(o.base.clone()), o.guide.clone(), o.work.voice.clone(), o.work.choir.clone()] });
+            self.audio.load(Deck { t: [Some(o.base.clone()), o.guide.clone(), o.work.voice.clone(), o.work.choir.clone()], ..Default::default() });
             let m = &o.song.mix;
             for (i, g) in [(0, m.base_db), (2, m.voice_db), (3, m.choir_db)] {
                 self.audio.gain(i, if g <= -40. { 0. } else { undb(g) });
@@ -467,7 +481,9 @@ impl Studio {
         let cols = 1600;
         let w = &o.work;
         let ready = w.voice.is_some();
+        let fit = lock(&self.set).range.filter(|_| s.guide).and_then(|r| melody::fit(&melody::notes(&lifted(&o.melody, -s.transpose)), r));
         Ok(json!({
+            "fit": fit,
             "song": s, "keyName": k.name(), "origKey": s.key.name(),
             "melody": round(&o.melody), "guideNotes": melody::notes(&o.melody), "lines": o.lines.iter().map(melody::notes).collect::<Vec<_>>(), "phrases": melody::phrases(&o.melody, 0.35),
             "peaks": peaks(&o.base.mono(), cols),
@@ -497,6 +513,11 @@ impl Studio {
             return Ok(json!({ "secs": secs }));
         }
         let lag = lock(&self.set).lag() as f64 / 1000.;
+        if let Some(x) = mode.strip_prefix("frase:") {
+            let v: Vec<f64> = x.split(':').filter_map(|x| x.parse().ok()).collect();
+            let [id, from, to] = v[..] else { return Err("Registrazione persa.".into()) };
+            return self.job("ritocco", move |me, p| me.patch(id as u32, from, to, t, lag, p));
+        }
         let o = self.snapshot()?;
         let id = o.song.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
         let at = t.at - lag;
@@ -514,6 +535,90 @@ impl Studio {
         })?;
         let glitch = t.glitch;
         self.job("ripresa", move |me, p| me.finish(true, p).map(|mut v| { v["glitch"] = json!(glitch); v }))
+    }
+    /// Mette la frase ricantata al posto della vecchia. La ripresa di partenza resta com'era.
+    fn patch(&self, id: u32, from: f64, to: f64, new: audio::Take, lag: f64, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let old = o.song.takes.iter().find(|t| t.id == id).cloned().ok_or("Ripresa non trovata.")?;
+        p(0.01, "Metto la frase al suo posto")?;
+        let n = o.base.len();
+        let put = |at: f64| -> Vec<f32> {
+            let s = (at * SR as f64).round() as i64;
+            (0..n as i64).map(|i| usize::try_from(i - s).ok().and_then(|k| new.voice.get(k)).copied().unwrap_or(0.)).collect()
+        };
+        let (a, z) = ((from.max(0.) * SR as f64) as usize, ((to * SR as f64) as usize).min(n));
+        let only = |c: &Curve| Curve { midi: c.midi.iter().enumerate().map(|(i, m)| { let t = i as f64 * pitch::STEP; if t >= from && t < to { *m } else { 0. } }).collect() };
+        let mut at = new.at - lag - if o.song.guide { 0. } else { old.nudge as f64 / 1000. };
+        let mut y = put(at);
+        let c = only(&pitch::detect(&y)?);
+        if c.midi.iter().filter(|m| **m > 0.).count() < 8 {
+            return Err("Nella frase non sento una voce: la ripresa è rimasta com'era. Riprova.".into());
+        }
+        if o.song.guide {
+            let d = score::delay(&c, &only(&o.melody));
+            if (0.02..=0.25).contains(&d.abs()) {
+                at -= d;
+                y = put(at);
+            }
+        }
+        let mut x = self.aligned(&o.song, &old, n)?;
+        // Il volume del microfono può essere cambiato: la frase si porta al livello di quella che sostituisce,
+        // o della ripresa intera se lì non si era cantato
+        let loud = |x: &[f32]| fx::loudness(&Stereo::from_mono(x));
+        let (all, was, l1) = (loud(&x), loud(&x[a..z]), loud(&y[a..z]));
+        let l0 = if was > all - 9. { was } else { all };
+        let g = undb((l0 - l1).clamp(-18., 18.));
+        let f = (SR / 60) as i64;
+        for i in (a as i64 - f).max(0)..(z as i64 + f).min(n as i64) {
+            let up = if a == 0 { 1. } else { ((i - a as i64 + f) as f32 / (2 * f) as f32).clamp(0., 1.) };
+            let dn = if z == n { 1. } else { ((z as i64 + f - i) as f32 / (2 * f) as f32).clamp(0., 1.) };
+            let (i, h) = (i as usize, up * dn);
+            x[i] = x[i] * (1. - h) + y[i] * g * h;
+        }
+        let pk = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        if pk > 0.98 {
+            x.iter_mut().for_each(|v| *v *= 0.98 / pk);
+        }
+        // Una ripresa può coprire solo una parte del brano: fuori da lì non si giudica
+        let s0 = old.at - old.nudge as f64 / 1000.;
+        let (i, j) = ((s0.min(from).max(0.) * SR as f64) as usize, (((s0 + old.len).max(to) * SR as f64) as usize).min(n));
+        let id = o.song.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+        codec::keep(&self.lib().take_path(&o.song.id, id)?, &Stereo::from_mono(&x[i..j]))?;
+        const MARK: &str = " ritoccata";
+        let again = old.name.ends_with(MARK);
+        let name = if again { old.name.clone() } else { format!("{}{MARK}", old.name) };
+        self.edit(|o| {
+            let notes = old.notes.iter().filter(|e| { let m = 0.5 * (e.start + e.end); m < from || m >= to }).cloned().collect();
+            o.song.takes.push(Take { id, name, when: project::now(), at: i as f64 / SR as f64, len: (j - i) as f64 / SR as f64, transpose: o.song.transpose, clipped: old.clipped || new.clipped, notes, ..Default::default() });
+            o.song.active = id;
+            Ok(())
+        })?;
+        self.finish(false, &part(p, 0.1, 1.))?;
+        // Il voto della frase prima e dopo: pesa ogni pezzo di melodia per quanto ne cade nel tratto
+        let vote = |s: &Option<score::Score>| {
+            let (mut v, mut d) = (0., 0.);
+            for p in s.iter().flat_map(|s| &s.phrases) {
+                let l = (p.end.min(to) - p.start.max(from)).max(0.);
+                v += l * p.score as f64;
+                d += l;
+            }
+            (d > 0.3).then(|| (v / d).round())
+        };
+        let now = self.snapshot()?.song.takes.iter().find(|t| t.id == id).and_then(|t| t.score.clone());
+        Ok(json!({ "take": id, "prev": old.id, "again": again, "from": from, "to": to, "before": vote(&old.score), "after": vote(&now) }))
+    }
+    /// Cancella dal disco una ripresa che non è quella attiva.
+    fn forget(&self, id: u32) -> Res<()> {
+        let o = self.snapshot()?;
+        if o.song.active == id || !o.song.takes.iter().any(|t| t.id == id) {
+            return Ok(());
+        }
+        let f = self.lib().take_path(&o.song.id, id)?;
+        self.edit(|o| { o.song.takes.retain(|t| t.id != id); Ok(()) })?;
+        for f in [f.clone(), f.with_extension("lavorata.flac"), f.with_extension("lavorata.txt")] {
+            let _ = std::fs::remove_file(f);
+        }
+        Ok(())
     }
     /// Voce della ripresa, lunga quanto il brano e in sincrono con la base.
     fn aligned(&self, song: &Song, t: &Take, n: usize) -> Res<Vec<f32>> {
@@ -863,8 +968,9 @@ impl Studio {
                     return Err("Apri prima una canzone.".into());
                 }
                 self.wake(false)?;
-                if self.audio.pos() * SR as f64 >= self.audio.deck().len() as f64 - 100. {
-                    self.audio.seek(0.);
+                let d = self.audio.deck();
+                if self.audio.pos() >= d.end() - 0.002 || self.audio.pos() < d.from {
+                    self.audio.seek(d.from);
                 }
                 self.audio.play();
                 Ok(Value::Null)
@@ -913,11 +1019,90 @@ impl Studio {
                 }
                 let o = self.snapshot()?;
                 self.wake(true)?;
+                if self.audio.deck().again {
+                    self.load_deck();
+                }
                 self.audio.gain(2, 0.);
                 self.audio.gain(3, 0.);
                 *lock(&self.rec) = Some("canzone".into());
                 self.audio.record(arg(&a, "from")?, arg(&a, "count")?, o.song.bpm);
                 Ok(Value::Null)
+            }
+            // Allenamento: una frase in ciclo, anche rallentata. La tonalità non cambia
+            "practice" => {
+                let (from, to, sp): (f64, f64, f64) = (arg(&a, "from")?, arg(&a, "to")?, arg(&a, "speed")?);
+                if self.busy.load(Relaxed) || self.audio.recording() {
+                    return Err("C'è un lavoro in corso: aspetta che finisca.".into());
+                }
+                let o = self.snapshot()?;
+                let sp = sp.clamp(0.4, 1.);
+                let (i, j) = (((from.max(0.)) * SR as f64) as usize, ((to * SR as f64) as usize).min(o.base.len()));
+                if j < i + SR / 2 {
+                    return Err("Questa frase è troppo breve per allenarsi.".into());
+                }
+                let cut = |x: &Stereo| {
+                    let y = Stereo::new(x.l[i..j].to_vec(), x.r[i..j].to_vec());
+                    let mut y = if sp < 0.999 { stretched(&y, ((j - i) as f64 / sp) as usize) } else { y };
+                    let (n, f) = (y.len(), SR / 25);
+                    for c in [&mut y.l, &mut y.r] {
+                        for k in 0..f {
+                            c[k] *= k as f32 / f as f32;
+                            c[n - 1 - k] *= k as f32 / f as f32;
+                        }
+                    }
+                    Arc::new(y)
+                };
+                self.audio.pause();
+                self.audio.load(Deck { t: [Some(cut(&o.base)), o.guide.as_ref().map(|g| cut(g)), None, None], from: i as f64 / SR as f64, speed: sp, again: true });
+                self.audio.seek(i as f64 / SR as f64);
+                self.wake(true)?;
+                self.audio.play();
+                Ok(Value::Null)
+            }
+            "practice_end" => {
+                self.audio.pause();
+                self.load_deck();
+                self.audio.seek(opt(&a, "t").unwrap_or(0.));
+                Ok(Value::Null)
+            }
+            // Ricantare un tratto della ripresa attiva, con la rincorsa
+            "redo" => {
+                let (from, to): (f64, f64) = (arg(&a, "from")?, arg(&a, "to")?);
+                if self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca, poi registra.".into());
+                }
+                if self.audio.recording() {
+                    return Err("Sto già registrando.".into());
+                }
+                let o = self.snapshot()?;
+                let t = o.song.takes.iter().find(|t| t.id == o.song.active).ok_or("Prima registra una ripresa intera.")?;
+                if t.transpose != o.song.transpose {
+                    return Err("Questa ripresa è stata cantata in un'altra tonalità: riporta la base dov'era, oppure registra una ripresa nuova.".into());
+                }
+                self.wake(true)?;
+                self.load_deck();
+                let lead = (480. / o.song.bpm.max(40.) as f64).clamp(2.5, 5.);
+                *lock(&self.rec) = Some(format!("frase:{}:{from}:{to}", t.id));
+                // All'inizio del brano non c'è spazio per la rincorsa: si contano quattro battiti
+                let (at, count) = if from > 1.2 { ((from - lead).max(0.), 0) } else { (0., 4) };
+                self.audio.record(at, count, o.song.bpm);
+                self.audio.hush(from, to);
+                Ok(json!({ "at": at }))
+            }
+            // La frase rifatta va bene: la versione ritoccata precedente non serve più
+            "redo_keep" => {
+                self.forget(arg(&a, "prev")?)?;
+                self.view()
+            }
+            // Meglio prima
+            "redo_undo" => {
+                let (id, prev): (u32, u32) = (arg(&a, "id")?, arg(&a, "prev")?);
+                if self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca.".into());
+                }
+                self.edit(|o| if o.song.takes.iter().any(|t| t.id == prev) { o.song.active = prev; Ok(()) } else { Err("La versione di prima non c'è più.".into()) })?;
+                self.forget(id)?;
+                self.job("lavora", |me, p| me.render(p).map(|_| json!({})))
             }
             "rec_stop" => self.rec_stop(),
             "rec_drop" => {
@@ -1109,6 +1294,7 @@ impl Studio {
                     if let Some(v) = opt(&a, "out") { x.out = v; }
                     if let Some(v) = opt(&a, "mic") { x.mic = v; }
                     if let Some(v) = opt::<String>(&a, "path").filter(|v| ["auto", "esclusiva", "normale"].contains(&v.as_str())) { x.path = v; }
+                    if let Some(v) = opt::<[f32; 2]>(&a, "range") { x.range = (v[1] > v[0]).then_some([v[0].clamp(20., 100.), v[1].clamp(20., 100.)]); }
                     if let Some(v) = opt(&a, "gpu") { x.gpu = v; }
                     if let Some(v) = opt(&a, "count") { x.count = v; }
                     if let Some(v) = opt(&a, "auto_update") { x.auto_update = v; }
@@ -1140,7 +1326,7 @@ impl Studio {
                     let (x, _) = audio::probe();
                     let r: Res<()> = (|| {
                         me.audio.gain(0, 1.);
-                        me.audio.load(Deck { t: [Some(Arc::new(x)), None, None, None] });
+                        me.audio.load(Deck { t: [Some(Arc::new(x)), None, None, None], ..Default::default() });
                         me.audio.record(0., 0, 120.);
                         let t = std::time::Instant::now();
                         while t.elapsed().as_millis() < 5600 {

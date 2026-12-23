@@ -4,7 +4,9 @@ const PASSI=[['registra','Canta'],['intonazione','Intonazione'],['cori','Cori'],
 const LIBERE=['canzoni','timbro','modelli','opzioni'];
 function vai(p){
   if(!S.v&&!LIBERE.includes(p))p='canzoni';
-  const mic=S.page==='registra'||S.page==='timbro';S.page=p;disegna();
+  const mic=S.page==='registra'||S.page==='timbro';
+  if(S.page==='registra'&&p!=='registra'&&(S.frase||S.fatta||S.allena))lascia();
+  S.page=p;disegna();
   // Il microfono resta acceso solo dove serve
   if(p==='registra')prova(async()=>{S.lag=0;S.vie=(await call('mic',{on:true})).ways;ritorno();ritardo()});else if(mic&&!S.rec)call('mic',{on:false}).catch(()=>{});
   if(p==='opzioni')call('settings').then(s=>{S.set=s;if(S.page==='opzioni')disegna()});
@@ -56,7 +58,7 @@ function lavora(){if(S.job){S.ancora=true;return}if(S.v&&song().takes.length)cal
 const MUTI=['lavora'];
 async function finito(j){
   S.job=null;$('#barra').hidden=true;const d=j.data||{};
-  if(!j.ok){S.dopo=null;if(!j.stopped)errore(j.error);else if(j.kind!=='lavora')avviso('Annullato.');if(S.v)await ricarica();return}
+  if(!j.ok){S.dopo=null;if(j.kind==='ritocco'&&S.rifai){S.frase=S.rifai;S.rifai=null;S.live=[]}if(!j.stopped)errore(j.error);else if(j.kind!=='lavora')avviso('Annullato.');if(S.v)await ricarica();return}
   switch(j.kind){
     case'importa':S.songs=await call('songs');await apri(d.id);avviso(d.note?'Canzone pronta. '+d.note:'Canzone pronta. Premi il tasto rosso e canta.',d.note?'':'bene');return;
     case'modelli':S.models=d;disegna();if(S.dopo){const f=S.dopo;S.dopo=null;f()}else avviso('Modelli pronti.','bene');return;
@@ -67,6 +69,7 @@ async function finito(j){
     case'misura':S.set=await call('settings');disegna();avviso(`Ritardo misurato: ${String(d.ms).replace('.',',')} ms. Da ora la voce resta a tempo con la base.`,'bene');return;
     case'esporta':avviso('Esportata: '+d.path.split(/[\\/]/).pop(),'bene',9000);Api.show(d.path).catch(()=>{});return;
     case'ripresa':case'ottimizza':if(j.kind==='ripresa'&&!S.play)cerca(S.da||0);if(d.glitch)avviso('Durante la registrazione il computer ha perso qualche istante di audio. Chiudi i programmi pesanti e, se la voce non è a tempo, ripeti la ripresa.');if(d.nudged)avviso(`Voce ${d.nudged>0?'anticipata':'ritardata'} di ${Math.abs(d.nudged)} ms per stare a tempo.`);S.live=[];break;
+    case'ritocco':{const f=S.rifai;S.rifai=null;await ricarica();if(d.glitch)avviso('Durante la registrazione il computer ha perso qualche istante di audio: riascolta bene la frase.');rifatta(d,f);if(S.ancora){S.ancora=false;lavora()}return}
     case'meglio':avviso('Unite le frasi migliori: '+[...new Set(d.from)].join(', ')+'.','bene');break;
   }
   await ricarica();
@@ -82,13 +85,20 @@ async function ricarica(){
 }
 
 // ───────────── trasporto ─────────────
-const cerca=t=>{if(S.rec)return;S.pos=Math.max(0,t);S.at=performance.now();S.sporco=4;call('seek',{t:S.pos}).catch(()=>{})};
+const cerca=t=>{if(S.rec)return;
+  // Fuori dalla frase l'allenamento finisce
+  if(S.allena&&(t<S.frase.from-.5||t>S.frase.to+.4)){fineAllena(t).then(fila);return}
+  S.pos=Math.max(0,t);S.at=performance.now();S.sporco=4;call('seek',{t:S.pos}).catch(()=>{})};
 async function play(){if(!S.v||S.rec)return;await prova(()=>call(S.play?'pause':'play'))}
 async function rec(){
   if(!S.v)return;
-  if(S.rec){S.rec=false;tasti();await prova(()=>call('rec_stop'));return}
+  if(S.rec){
+    // Fermarsi prima della fine della frase vuol dire lasciarla com'era
+    if(S.rifai&&S.pos<S.rifai.to-.15)return lasciaStare();
+    S.rec=false;tasti();if(!await prova(async()=>{await call('rec_stop');return true})&&S.rifai){S.frase=S.rifai;S.rifai=null;fila()}return}
   if(S.job)return errore('C\'è un lavoro in corso: aspetta che finisca, poi registra.');
   if(S.page!=='registra')vai('registra');
+  if(S.frase||S.fatta||S.allena)await lascia();
   S.live=[];
   await prova(async()=>{let from=S.pos;if(from>song().dur-2)from=0;S.da=from;await call('mic',{on:true});ritorno();await call('fader',{i:1,db:S.orig??-60});await call('rec',{from,count:S.set.s.count});S.rec=true;tasti()});
 }
@@ -156,22 +166,27 @@ document.addEventListener('pointerup',e=>{if(e.target.type==='range')setTimeout(
 document.addEventListener('contextmenu',e=>{if(!/INPUT|TEXTAREA/.test(e.target.tagName))e.preventDefault()});
 
 // ───────────── eventi del motore e animazione ─────────────
+const now=()=>performance.now();
 function evento(e,d){
   if(e==='tick'){if(d.lag&&(!S.lag||Math.abs(d.lag-S.lag)>1)){S.lag=d.lag;ritardo()}
     S.lv=[d.l,d.r,d.mic];
     if(S.play!==d.play){S.play=d.play;tasti()}
+    S.vel=d.speed||1;
+    if(S.allena){if(!d.loop){if(now()-S.allena.at>600){S.allena=null;S.live=[];fila()}}else if(d.laps>S.allena.giro)nuovoGiro(d.laps)}
     // L'orologio locale scorre liscio; si corregge solo se si allontana
-    const now=performance.now(),mio=S.pos+(S.play?(now-S.at)/1000:0);
-    if(!S.play||Math.abs(mio-d.pos)>.06){S.pos=d.pos}else S.pos=mio+(d.pos-mio)*.1;S.at=now;
+    const ora=now(),mio=S.pos+(S.play?(ora-S.at)/1000*S.vel:0);
+    if(!S.play||Math.abs(mio-d.pos)>.06){S.pos=d.pos}else S.pos=mio+(d.pos-mio)*.1;S.at=ora;
+    if(S.rifai&&S.rec&&d.pos>S.rifai.to+.5)rec();
     if(d.ended){if(S.rec)rec()}
   }
+  if(e==='nota'&&S.ascolta){S.ascolta(d);return}
   if(e==='nota'&&d.t!=null&&(S.rec||S.play)){
     const v=S.v;let m=d.m;if(!v)return;const g=v.melody[Math.round(d.t/.016)]||S.last;if(g){S.last=g;m+=12*Math.round((g-m)/12)}
-    if(S.rec){S.live.push({t:d.t,y:m});if(S.live.length>9000)S.live.splice(0,2000)}
+    if(S.rec||S.allena){S.live.push({t:d.t,y:m});if(S.live.length>9000)S.live.splice(0,2000)}
   }
   if(e==='job'){S.job=d;const m=MUTI.includes(d.kind);if(!m||(S.muto??=performance.now())&&performance.now()-S.muto>900){$('#barra').hidden=false;$('#barra-t').textContent=d.text;$('#barra b').style.width=d.f*100+'%'}}
   if(e==='job-end'){S.muto=null;finito(d)}
-  if(e==='audio-error'){S.play=false;if(S.rec){S.rec=false;prova(()=>call('rec_stop'))}tasti();errore(d)}
+  if(e==='audio-error'){S.play=false;if(S.rifai)lasciaStare();else if(S.rec){S.rec=false;prova(()=>call('rec_stop'))}tasti();errore(d)}
   if(e==='update'){$('#barra').hidden=false;$('#barra-t').textContent='Scarico la nuova versione';$('#barra b').style.width=d.done/d.total*100+'%'}
 }
 for(const k of['pointermove','pointerdown','pointerup','wheel','keydown','resize'])addEventListener(k,()=>{S.sporco=Math.max(S.sporco,3)},{passive:true,capture:true});
@@ -189,7 +204,7 @@ o.onpointerdown=e=>{if(S.rec)return;o.setPointerCapture(e.pointerId);va(e);o.onp
 let t0=performance.now();
 function giro(t){
   const dt=Math.min(80,t-t0);t0=t;
-  const pos=S.pos+(S.play?(performance.now()-S.at)/1000:0);
+  const pos=S.pos+(S.play?(performance.now()-S.at)/1000*(S.vel||1):0);
   // Da fermo non si ridisegna: il computer resta libero per l'audio e l'IA
   const vivo=S.play||S.rec||S.sporco>0;if(S.sporco>0)S.sporco--;
   livelli(dt);

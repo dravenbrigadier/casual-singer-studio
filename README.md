@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.5.2-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
+  <img src="https://img.shields.io/badge/versione-0.6.0-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-7d5c8f?style=for-the-badge&labelColor=260d18&logo=rust&logoColor=white" alt="Rust e Tauri 2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Licenza MIT"></a>
@@ -58,6 +58,9 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 - Volumi separati per base, cantante originale, propria voce e cori.
 - Sincronia calcolata dagli istanti reali in cui l'audio esce e rientra, più il ritardo misurato dell'apparecchio.
 - Riprese illimitate. Si può ripartire da qualsiasi punto e unire le frasi cantate meglio.
+- **Una sola frase da rifare**: rincorsa, si ricanta il tratto, il resto della ripresa non cambia.
+- **Allenamento** sulle frasi riuscite peggio: girano da sole, anche rallentate senza cambiare tonalità, con un voto a ogni giro.
+- **Tonalità su misura**: misurata l'estensione della voce, consiglia di quanto spostare la base di ogni canzone.
 - Punteggio da 0 a 100 su intonazione, tempo e note cantate. Cantare un'ottava sopra o sotto vale uguale.
 
 ### Voce

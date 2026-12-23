@@ -96,28 +96,24 @@ P.registra={
     return `<div class="canta ${s.takes.length?'esiti':''}">
       <section class="leggio" aria-label="Testo">${l.length?`<div class="righe"><ol>${l.map((x,i)=>`<li data-l="${i}">${x.words.map(w=>`<span class="p">${esc(w.text)}</span>`).join(' ')}</li>`).join('')}</ol></div>`
         :`<div class="vuoto"><h2>Manca il testo</h2><p>${ia?'L\'IA può scrivere le parole ascoltando la canzone, oppure puoi incollarle tu.':'Incolla il testo o importa un file LRC: scorrerà qui a tempo.'}</p><div class="riga">${ia?'<button class="tasto primo" data-act="trascrivi">Trascrivi il testo</button>':''}<button class="tasto" data-act="testo">Aggiungi il testo</button></div></div>`}</section>
-      ${s.takes.length?`<aside class="esito scorre">${P.voto()}${P.riprese()}</aside>`:''}
-      <div class="pillole">${l.length?'<button class="tasto piccolo" data-act="testo">Testo</button>':''}
-        ${s.guide?`<button class="tasto piccolo" data-orig aria-pressed="${S.orig>-40}">${s.midi?'Senti la melodia':'Senti il cantante originale'}</button>`:''}
-        ${s.midi?'<button class="tasto piccolo" data-act="midi" title="Melodia, controcanto e velocità">Opzioni MIDI</button>':''}
-        <button class="tasto piccolo" data-act="cuffia">Cuffia e microfono</button>
-        <div class="legenda">${S.v.guideNotes.length?`<span><i style="background:${TINTE.melodia}"></i>Melodia</span>`:''}${S.v.lines.length?`<span><i style="background:${TINTE.contro};height:5px"></i>Controcanto</span>`:''}<span><i style="background:${TINTE.voce};height:4px"></i>La tua voce</span></div></div>
+      ${s.takes.length?`<aside class="esito scorre">${P.voto()}${P.ripasso()}${P.riprese()}</aside>`:''}
+      <div class="pillole ${S.frase||S.rifai||S.fatta?'scelta-frase':''}">${P.fila()}</div>
       <div class="corsia"><canvas aria-label="Melodia da seguire e la tua voce"></canvas></div></div>`;
   },
   lega(r){
     this.c=new Carta($('.corsia canvas',r));[this.c.lo,this.c.hi]=this.c.estremi(S.v,[...S.v.guideNotes,...S.v.lines.flat()]);
     this.ol=$('.righe ol',r);this.now=-2;
-    if(this.ol)this.ol.onclick=e=>{const l=e.target.closest('li');if(l&&!S.rec)cerca(song().lyrics[l.dataset.l].start-.4)};
-    const o=$('[data-orig]',r);if(o)o.onclick=()=>{originale(S.orig>-40?-60:-8);o.setAttribute('aria-pressed',S.orig>-40)};
-    P.legaRiprese(r);this.passo(S.pos);
+    if(this.ol)this.ol.onclick=e=>{const l=e.target.closest('li');if(l&&!S.rec){const i=+l.dataset.l;scegli(fraseRiga(i),false).then(()=>cerca(song().lyrics[i].start-.4))}};
+    P.legaFila(r);P.legaRiprese(r);fila();this.passo(S.pos);
   },
   passo(pos){
-    const c=this.c;if(!c)return;c.span=9;c.t0=pos-2.6;c.fondo(true);
+    const c=this.c;if(!c)return;c.span=9;c.t0=pos-2.6;c.fondo(true);dice();
+    const f=S.rifai||S.fatta||S.frase;if(f)c.tratto(f.from,f.to);
     const alta=Math.min(20,Math.max(9,c.h/(c.hi-c.lo)*.95));
     S.v.lines.flat().forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.controFatto:TINTE.contro,alta*.38)});
     S.v.guideNotes.forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.melodiaFatta:TINTE.melodia,alta)});
     let ora=null;
-    if(S.rec||S.live.length){const a=S.live.filter(p=>p.t>=c.t0&&p.t<=c.t0+c.span),g=c.g;g.strokeStyle=TINTE.voce;g.lineWidth=4;g.lineCap=g.lineJoin='round';g.beginPath();let q=null;for(const p of a){const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}g.stroke();if(q&&pos-q.t<.18&&S.rec)ora=c.y(q.y)}
+    if(S.rec||S.live.length){const a=S.live.filter(p=>p.t>=c.t0&&p.t<=c.t0+c.span),g=c.g;g.strokeStyle=TINTE.voce;g.lineWidth=4;g.lineCap=g.lineJoin='round';g.beginPath();let q=null;for(const p of a){const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}g.stroke();if(q&&pos-q.t<.18&&(S.rec||S.allena))ora=c.y(q.y)}
     else if(S.v.voice)c.linea(S.v.voice.sung,TINTE.voce+'cc',3);
     c.testina(pos,ora);
     if(!S.v.guideNotes.length&&!S.v.voice&&!S.live.length){const g=c.g;g.fillStyle=TINTE.nome;g.font='500 17px Testo';g.textAlign='center';g.fillText('Qui comparirà la tua voce mentre canti',c.w/2,c.h/2)}
@@ -142,11 +138,13 @@ P.voto=()=>{
 const FORTE='<p class="nota" style="color:var(--rosa)">Il microfono era troppo forte: abbassa il volume di ingresso o allontanati un po\'.</p>';
 P.riprese=()=>{
   const s=song();
-  return `<ul class="riprese">${[...s.takes].reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(t.name)}</b>${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
+  return `<ul class="riprese">${[...s.takes].filter(t=>!(S.fatta?.again&&t.id===S.fatta.prev)).reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(t.name)}</b>${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
   ${s.guide&&s.takes.filter(t=>t.score&&t.name!=='Il meglio').length>1?'<button class="tasto" data-act="meglio" title="Per ogni frase prende la ripresa cantata meglio">Unisci le frasi migliori</button>':''}`;
 };
 P.legaRiprese=r=>r.addEventListener('click',async e=>{
-  const m=e.target.closest('[data-tm]'),t=e.target.closest('[data-take]');
+  const m=e.target.closest('[data-tm]'),t=e.target.closest('[data-take]'),p=e.target.closest('[data-rp]');
+  if(p)return scegli(S.ripasso[p.dataset.rp]);
+  if((m||t)&&(S.fatta||S.allena))await lascia();
   if(m){const k=song().takes.find(x=>x.id==m.dataset.tm);
     const o=await finestra(`<h2>${esc(k.name)}</h2><label class="c">Nome<input type="text" name="name" value="${esc(k.name)}" maxlength="40" required></label><button type="button" class="link via" data-del style="align-self:start">Elimina la ripresa</button>`,{ok:'Salva',dopo:d=>{$('[data-del]',d).onclick=async()=>{d.close();if(await chiedi(`Eliminare «${k.name}»?`,'La registrazione si cancella dal disco. Non si può annullare.','Elimina',true))prova(async()=>{const v=await call('take_delete',{id:k.id});if(v&&v.song){S.v=v;disegna()}})}}});
     if(o)prova(async()=>{S.v=await call('take_name',{id:k.id,name:o.name});disegna()});
@@ -222,7 +220,7 @@ P.intonazione={
   }
 };
 P.tonalita=()=>{const s=song(),k=(s.key.tonic+s.transpose+144)%12;return `<section class="gruppo"><h2>Tonalità</h2><div class="campo"><span>Del brano</span><select data-k aria-label="Tonalità del brano">${[0,1].map(m=>NOTE.map((n,i)=>`<option value="${i},${m}" ${i===k&&!!m===s.key.minor?'selected':''}>${n} ${m?'minore':'maggiore'}</option>`).join('')).join('')}</select>
-  <span>Sposta la base</span><div class="riga"><button class="tasto piccolo" data-tr="-1" aria-label="Abbassa di un semitono">−</button><output style="min-width:30px;text-align:center;font-weight:600">${s.transpose>0?'+':''}${s.transpose}</output><button class="tasto piccolo" data-tr="1" aria-label="Alza di un semitono">+</button></div></div><p class="nota">Se la canzone è troppo alta o troppo bassa per te, sposta la base prima di cantare.</p></section>`};
+  <span>Sposta la base</span><div class="riga"><button class="tasto piccolo" data-tr="-1" aria-label="Abbassa di un semitono">−</button><output style="min-width:30px;text-align:center;font-weight:600">${s.transpose>0?'+':''}${s.transpose}</output><button class="tasto piccolo" data-tr="1" aria-label="Alza di un semitono">+</button></div></div><p class="nota">Se la canzone è troppo alta o troppo bassa per te, sposta la base prima di cantare.</p>${s.guide?'<button class="tasto piccolo" data-act="tonalita" style="align-self:start">Trova la tonalità giusta per te</button>':''}</section>`};
 P.legaTono=r=>{
   r.addEventListener('change',e=>{if('k'in e.target.dataset){const[t,m]=e.target.value.split(',');prova(()=>call('key',{tonic:+t,minor:m==='1'}))}});
   r.addEventListener('click',e=>{const b=e.target.closest('[data-tr]');if(b)prova(()=>call('transpose',{n:song().transpose+ +b.dataset.tr}))});
@@ -317,8 +315,9 @@ const serveModello=async id=>{const m=S.models.find(m=>m.id===id);if(await chied
 P.opzioni={
   html(){
     const x=S.set,s=x.s,sel=(k,l,v,d)=>`<select data-o="${k}"><option value="">Predefinito di Windows${d?`: ${esc(d)}`:''}</option>${l.map(n=>`<option ${n===v?'selected':''}>${esc(n)}</option>`).join('')}${v&&!l.includes(v)?`<option selected value="${esc(v)}">${esc(v)} (scollegato)</option>`:''}</select>`;
-    return `<div class="pagina scorre"><div class="griglia">
-    <div class="pannello"><h3>Cuffia e microfono</h3><div class="campo"><span>Ascolto</span>${sel('out',x.outs,s.out,x.outDefault)}<span>Microfono</span>${sel('mic',x.mics,s.mic,x.micDefault)}<span>Percorso</span><select data-o="path">${[['auto','Automatico (consigliato)'],['esclusiva','Esclusivo, il più rapido'],['normale','Normale di Windows']].map(([k,n])=>`<option value="${k}" ${s.path===k?'selected':''}>${n}</option>`).join('')}</select><span>Ritardo</span><div class="riga"><input type="number" data-o="delay" value="${x.delay}" step="1" style="width:92px"> ms <button class="tasto piccolo" data-act="misura">Misura</button></div></div><p class="nota" style="margin-top:12px">Con il percorso esclusivo la cuffia parla direttamente con il programma, come con ASIO: mentre canti le altre applicazioni restano mute. L'automatico lo usa solo se la scheda non offre di meglio.</p><p class="nota" style="margin-top:8px">Con una cuffia col filo o USB il ritardo è piccolo. Con una Bluetooth è grande e il microfono suona peggio: per cantare meglio il filo.</p></div><div class="colonna" style="gap:18px">
+    return `<div class="pagina scorre"><div class="griglia"><div>
+    <div class="pannello"><h3>Cuffia e microfono</h3><div class="campo"><span>Ascolto</span>${sel('out',x.outs,s.out,x.outDefault)}<span>Microfono</span>${sel('mic',x.mics,s.mic,x.micDefault)}<span>Percorso</span><select data-o="path">${[['auto','Automatico (consigliato)'],['esclusiva','Esclusivo, il più rapido'],['normale','Normale di Windows']].map(([k,n])=>`<option value="${k}" ${s.path===k?'selected':''}>${n}</option>`).join('')}</select><span>Ritardo</span><div class="riga"><input type="number" data-o="delay" value="${x.delay}" step="1" style="width:92px"> ms <button class="tasto piccolo" data-act="misura">Misura</button></div></div><p class="nota" style="margin-top:12px">Con il percorso esclusivo la cuffia parla direttamente con il programma, come con ASIO: mentre canti le altre applicazioni restano mute. L'automatico lo usa solo se la scheda non offre di meglio.</p><p class="nota" style="margin-top:8px">Con una cuffia col filo o USB il ritardo è piccolo. Con una Bluetooth è grande e il microfono suona peggio: per cantare meglio il filo.</p></div>
+    <div class="pannello"><h3>La tua voce</h3><p>${s.range?`Da ${nome(s.range[0])} a ${nome(s.range[1])}, senza sforzo.`:'Non ancora misurata.'}</p><p class="nota" style="margin:8px 0 14px">Serve a consigliarti di quanto spostare la base di ogni canzone.</p><button class="tasto piccolo" data-act="estensione">${s.range?'Misura di nuovo':'Misura la mia voce'}</button></div></div><div class="colonna" style="gap:18px">
     <div class="pannello"><h3>Intelligenza artificiale</h3><label class="leva"><input type="checkbox" data-o="gpu" ${s.gpu?'checked':''}><span>Usa la scheda video</span></label><p class="nota" style="margin-top:12px">${x.engine.error?esc(x.engine.error):x.engine.no.length&&s.gpu?`Sulla scheda video ${x.engine.no.length===1?'un modello dà':x.engine.no.length+' modelli danno'} risultati diversi dal processore, quindi ${x.engine.no.length===1?'gira':'girano'} sul processore.`:x.engine.ok.length?'La scheda video è stata provata e funziona.':'Al primo uso ogni modello viene provato sulla scheda video e confrontato con il processore.'}</p></div>
     <div class="pannello"><h3>Cartella delle canzoni</h3><p style="overflow-wrap:anywhere;user-select:text">${esc(x.library)}</p><div class="riga" style="margin-top:12px"><button class="tasto piccolo" data-act="cartella">Cambia cartella</button><button class="tasto piccolo" data-act="mostra-cartella">Apri</button></div></div>
     <div class="pannello"><h3>Programma</h3><p>Casual Singer Studio ${esc(S.version)}</p><label class="leva" style="margin:12px 0"><input type="checkbox" data-o="auto_update" ${s.auto_update?'checked':''}><span>Cerca da solo le nuove versioni</span></label><button class="tasto piccolo" data-act="aggiorna">Controlla adesso</button></div></div></div></div>`;

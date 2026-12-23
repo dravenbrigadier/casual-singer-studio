@@ -11,14 +11,29 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Deck {
     /// Base, voce originale, la mia voce, cori
     pub t: [Option<Arc<Stereo>>; 4],
+    /// Secondo del brano del primo campione: nell'allenamento si carica solo una frase
+    pub from: f64,
+    /// Velocità a cui le tracce sono già state rallentate (1 = normale)
+    pub speed: f64,
+    /// Alla fine ricomincia
+    pub again: bool,
+}
+impl Default for Deck {
+    fn default() -> Self {
+        Deck { t: Default::default(), from: 0., speed: 1., again: false }
+    }
 }
 impl Deck {
     pub fn len(&self) -> usize {
         self.t.iter().flatten().map(|s| s.len()).max().unwrap_or(0)
+    }
+    /// Il punto del brano in cui finisce.
+    pub fn end(&self) -> f64 {
+        self.from + self.len() as f64 / SR as f64 * self.speed
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -61,6 +76,13 @@ struct Shared {
     seek: F64, // NaN = nessuno
     gate: F64, // prima di questo punto si sente solo il conteggio
     beat: F64,
+    /// Tratto in cui la mia voce e i cori tacciono: è quello che si sta ricantando
+    hush: [F64; 2],
+    /// Quanto scorre il brano per ogni secondo vero
+    pace: F64,
+    /// Giri fatti dall'allenamento
+    laps: AtomicU32,
+    loops: AtomicBool,
     play: AtomicBool,
     ended: AtomicBool,
     /// "Alle ore X si sentiva il punto Y del brano"
@@ -143,6 +165,10 @@ impl Audio {
             seek: F64(AtomicU64::new(f64::NAN.to_bits())),
             gate: F64(AtomicU64::new(f64::NEG_INFINITY.to_bits())),
             beat: F64(AtomicU64::new(0.5f64.to_bits())),
+            hush: [F64(AtomicU64::new(0)), F64(AtomicU64::new(0))],
+            pace: F64(AtomicU64::new(1f64.to_bits())),
+            laps: AtomicU32::new(0),
+            loops: AtomicBool::new(false),
             play: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             anchor: Mutex::new(None),
@@ -182,6 +208,9 @@ impl Audio {
         self.way.lock().map(|w| w.clone()).unwrap_or_default()
     }
     pub fn load(&self, d: Deck) {
+        self.s.pace.set(d.speed);
+        self.s.laps.store(0, Relaxed);
+        self.s.loops.store(d.again, Relaxed);
         if let Ok(mut g) = self.s.deck.lock() {
             let old = std::mem::replace(&mut g.0, Arc::new(d));
             g.1 = old;
@@ -228,6 +257,11 @@ impl Audio {
             *a = None;
         }
     }
+    /// Fa tacere la mia voce e i cori tra `a` e `b`. Uguali: nessun silenzio.
+    pub fn hush(&self, a: f64, b: f64) {
+        self.s.hush[0].set(a);
+        self.s.hush[1].set(b);
+    }
     /// Comincia a registrare dal secondo `from`, con `beats` battiti di conteggio.
     pub fn record(&self, from: f64, beats: u32, bpm: f32) {
         self.pause();
@@ -261,6 +295,7 @@ impl Audio {
             t.at.clone()
         };
         self.pause();
+        self.hush(0., 0.);
         self.s.gate.set(f64::NEG_INFINITY);
         let (x, rate) = {
             let mut t = self.tape.lock().map_err(|_| "Registrazione persa")?;
@@ -299,7 +334,7 @@ fn ticker(s: Arc<Shared>, ui: Arc<dyn Ui>) {
         }
         idle = if p || r || l.iter().any(|v| *v > 1e-3) { 0 } else { idle + 1 };
         if idle < 20 {
-            ui.emit("tick", json!({ "pos": s.pos.get(), "play": p, "rec": r, "l": l[0], "r": l[1], "mic": l[2], "lag": s.lag.get(), "ended": s.ended.swap(false, Relaxed) }));
+            ui.emit("tick", json!({ "pos": s.pos.get(), "play": p, "rec": r, "l": l[0], "r": l[1], "mic": l[2], "speed": s.pace.get(), "loop": s.loops.load(Relaxed), "laps": s.laps.load(Relaxed), "lag": s.lag.get(), "ended": s.ended.swap(false, Relaxed) }));
         }
     }
 }
@@ -579,7 +614,8 @@ fn player(s: Arc<Shared>, mon: Link, rate: usize) -> Box<dyn FnMut(&mut [[f32; 2
                 fade = 0.;
             }
             let play = s.play.load(Relaxed);
-            let len = deck.len() as f64 / SR as f64;
+            let (len, from, speed) = (deck.end(), deck.from, deck.speed);
+            let (h0, h1) = (s.hush[0].get(), s.hush[1].get());
             if play {
                 if let Ok(mut a) = s.anchor.try_lock() {
                     if s.play.load(Relaxed) {
@@ -615,11 +651,12 @@ fn player(s: Arc<Shared>, mon: Link, rate: usize) -> Box<dyn FnMut(&mut [[f32; 2
                             r = l;
                         }
                     } else {
-                        let p = pos * SR as f64;
+                        let p = ((pos - from) / speed * SR as f64).max(0.);
                         let i = p as usize;
+                        let still = pos >= h0 && pos < h1;
                         let f = (p - i as f64) as f32;
                         for (q, t) in deck.t.iter().enumerate() {
-                            g[q] += (s.gain[q].get() - g[q]) * 0.002;
+                            g[q] += (if still && q > 1 { 0. } else { s.gain[q].get() } - g[q]) * 0.002;
                             let Some(t) = t else { continue };
                             if i == 0 || i + 2 >= t.len() || g[q] < 1e-5 {
                                 continue;
@@ -637,7 +674,7 @@ fn player(s: Arc<Shared>, mon: Link, rate: usize) -> Box<dyn FnMut(&mut [[f32; 2
                     r *= fade;
                 }
                 if play {
-                    pos += step / SR as f64;
+                    pos += step / SR as f64 * speed;
                 }
                 mg += (want - mg) * 0.001;
                 mr += (wrev - mr) * 0.001;
@@ -659,7 +696,11 @@ fn player(s: Arc<Shared>, mon: Link, rate: usize) -> Box<dyn FnMut(&mut [[f32; 2
             if let Some(m) = mc.as_mut() {
                 m.end(o.len(), rate);
             }
-            if play && pos >= len && len > 0. {
+            if play && pos >= len && deck.again {
+                // Le tracce cominciano e finiscono sfumate: il salto non si sente
+                pos = from;
+                s.laps.fetch_add(1, Relaxed);
+            } else if play && pos >= len && !deck.is_empty() {
                 pos = len;
                 s.play.store(false, Relaxed);
                 s.ended.store(true, Relaxed);
@@ -807,7 +848,7 @@ fn listen(mut cx: rtrb::Consumer<[f32; 2]>, mut cm: rtrb::Consumer<Meta>, rate: 
             if last.iter().fold(0f32, |m, v| m.max(v.abs())) > 0.006 {
                 if let Some((m, c)) = pitch::yin(&last, rate) {
                     // Il punto del brano che chi canta sta ascoltando
-                    let t = anchor.map(|a| a.1 + if said >= a.0 { (said - a.0).as_secs_f64() } else { -(a.0 - said).as_secs_f64() });
+                    let t = anchor.map(|a| a.1 + s.pace.get() * if said >= a.0 { (said - a.0).as_secs_f64() } else { -(a.0 - said).as_secs_f64() });
                     ui.emit("nota", json!({ "t": t, "m": m, "c": c }));
                 }
             }
