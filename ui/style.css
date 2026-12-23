@@ -170,6 +170,9 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 .ripasso li:hover{background:var(--velluto);color:var(--luce)}
 .ripasso span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ripasso b{font:800 19px/1 Insegna;color:var(--rosa)}
+/* controcanto cantato */
+.pillole select{min-height:34px;padding:3px 10px;border-radius:17px;background:var(--velluto-c);border-color:#0000}
+.coro.tua{grid-column:1/-1;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:20px}.coro.tua .tasto{padding:6px 26px}
 /* estensione della voce e della canzone */
 .estensioni{display:grid;grid-template-columns:88px 1fr 104px;gap:12px 14px;align-items:center;padding:6px 0}
 .estensioni.sola{grid-template-columns:1fr;padding:0 10px}

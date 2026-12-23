@@ -3,7 +3,7 @@
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const T=window.__TAURI__;
-const EVENTI=['tick','nota','job','job-end','audio-error','update'];
+const EVENTI=['tick','nota','job','job-end','audio-error','update','tv'];
 const Api=T?{
   call:(cmd,args)=>T.core.invoke('call',{cmd,args:args||{}}),
   listen:f=>Promise.all(EVENTI.map(e=>T.event.listen(e,x=>f(e,x.payload)))),
@@ -12,12 +12,14 @@ const Api=T?{
   save:(title,defaultPath,filters)=>T.dialog.save({title,defaultPath,filters}),
   show:path=>T.core.invoke('show',{path}),
   update:()=>T.core.invoke('update_install'),
+  tv:(what,i)=>T.core.invoke('tv',{what,i:i??-1}),
   win:T.window.getCurrentWindow(),
 }:{
   // Nel browser, con il banco di prova
   call:async(cmd,args)=>{const r=await(await fetch('/call',{method:'POST',body:JSON.stringify({cmd,args:args||{}})})).json();if('error'in r)throw r.error;return r.ok},
   listen:async f=>{new EventSource('/events').onmessage=e=>f(...JSON.parse(e.data))},
   open:async t=>prompt(t),folder:async t=>prompt(t),save:async(t,d)=>prompt(t,d),show:async()=>{},update:async()=>{},
+  tv:async w=>{if(w==='schermi')return[{w:1920,h:1080,qui:true},{w:3840,h:2160}];if(w==='apri')Api.t=window.open('tv.html');else{Api.t?.close();call('tv',{chiusa:true})}},
   win:{minimize(){},toggleMaximize(){},close(){}},
 };
 const call=Api.call;

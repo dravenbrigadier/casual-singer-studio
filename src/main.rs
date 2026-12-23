@@ -3,7 +3,7 @@
 use serde_json::Value;
 use singer::engine::{studio::Studio, Res, Ui};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 struct Window(AppHandle);
 impl Ui for Window {
@@ -41,6 +41,48 @@ async fn update_install(app: AppHandle, s: S<'_>) -> Res<()> {
     Ok(())
 }
 
+/// La finestra per la TV. `what`: "schermi", "apri" (`i`: quale schermo, -1 = una finestra normale), "chiudi".
+/// Asincrono: su Windows una finestra creata da un comando sincrono blocca il programma.
+#[tauri::command]
+async fn tv(app: AppHandle, what: String, i: i32) -> Res<Value> {
+    let main = app.get_webview_window("main").ok_or("Manca la finestra principale.")?;
+    let all = main.available_monitors().map_err(|e| e.to_string())?;
+    match what.as_str() {
+        "schermi" => {
+            let here = main.current_monitor().ok().flatten().map(|m| *m.position());
+            Ok(all.iter().map(|m| serde_json::json!({ "w": m.size().width, "h": m.size().height, "qui": Some(*m.position()) == here })).collect())
+        }
+        "chiudi" => {
+            if let Some(w) = app.get_webview_window("tv") {
+                w.close().map_err(|e| e.to_string())?;
+            }
+            Ok(Value::Null)
+        }
+        _ => {
+            if app.get_webview_window("tv").is_some() {
+                return Ok(Value::Null);
+            }
+            let w = WebviewWindowBuilder::new(&app, "tv", WebviewUrl::App("tv.html".into()))
+                .title("Casual Singer Studio, testo")
+                .inner_size(1120., 630.)
+                .background_color(tauri::window::Color(38, 13, 24, 255))
+                .focused(false)
+                .visible(false)
+                .build()
+                .map_err(|e| format!("La finestra per la TV non si apre: {e}"))?;
+            if let Some(m) = usize::try_from(i).ok().and_then(|i| all.get(i)) {
+                // Prima si sposta sullo schermo scelto, poi lo riempie
+                let _ = w.set_position(*m.position());
+                let _ = w.set_fullscreen(true);
+            }
+            w.show().map_err(|e| e.to_string())?;
+            // I tasti restano alla finestra principale
+            let _ = main.set_focus();
+            Ok(Value::Null)
+        }
+    }
+}
+
 /// Usato dalla disinstallazione, se l'utente chiede di cancellare anche modelli e impostazioni.
 /// Le canzoni, che stanno nella cartella Musica, non si toccano mai.
 fn erase() {
@@ -65,6 +107,16 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            if w.label() == "tv" {
+                if let tauri::WindowEvent::Destroyed = e {
+                    let _ = w.app_handle().emit("tv", serde_json::json!({ "chiusa": true }));
+                }
+                return;
+            }
+            // Senza la finestra principale quella della TV non serve più
+            if let tauri::WindowEvent::Destroyed = e {
+                w.app_handle().exit(0);
+            }
             // Chiudere durante una registrazione la perderebbe: prima si chiede
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                 if w.state::<Arc<Studio>>().busy() {
@@ -83,7 +135,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![call, show, update_install])
+        .invoke_handler(tauri::generate_handler![call, show, update_install, tv])
         .run(tauri::generate_context!());
     if let Err(e) = r {
         eprintln!("Casual Singer Studio non si avvia: {e}");

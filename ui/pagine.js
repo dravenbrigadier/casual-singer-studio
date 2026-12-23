@@ -97,24 +97,26 @@ P.registra={
       <section class="leggio" aria-label="Testo">${l.length?`<div class="righe"><ol>${l.map((x,i)=>`<li data-l="${i}">${x.words.map(w=>`<span class="p">${esc(w.text)}</span>`).join(' ')}</li>`).join('')}</ol></div>`
         :`<div class="vuoto"><h2>Manca il testo</h2><p>${ia?'L\'IA può scrivere le parole ascoltando la canzone, oppure puoi incollarle tu.':'Incolla il testo o importa un file LRC: scorrerà qui a tempo.'}</p><div class="riga">${ia?'<button class="tasto primo" data-act="trascrivi">Trascrivi il testo</button>':''}<button class="tasto" data-act="testo">Aggiungi il testo</button></div></div>`}</section>
       ${s.takes.length?`<aside class="esito scorre">${P.voto()}${P.ripasso()}${P.riprese()}</aside>`:''}
-      <div class="pillole ${S.frase||S.rifai||S.fatta?'scelta-frase':''}">${P.fila()}</div>
+      <div class="pillole ${S.frase||S.rifai||S.fatta||due()?'scelta-frase':''}">${P.fila()}</div>
       <div class="corsia"><canvas aria-label="Melodia da seguire e la tua voce"></canvas></div></div>`;
   },
   lega(r){
-    this.c=new Carta($('.corsia canvas',r));[this.c.lo,this.c.hi]=this.c.estremi(S.v,[...S.v.guideNotes,...S.v.lines.flat()]);
+    this.c=new Carta($('.corsia canvas',r));[this.c.lo,this.c.hi]=this.c.estremi(S.v,due()?[...S.v.guideNotes,...due().notes]:[...S.v.guideNotes,...S.v.lines.flat()]);
     this.ol=$('.righe ol',r);this.now=-2;
     if(this.ol)this.ol.onclick=e=>{const l=e.target.closest('li');if(l&&!S.rec){const i=+l.dataset.l;scegli(fraseRiga(i),false).then(()=>cerca(song().lyrics[i].start-.4))}};
-    P.legaFila(r);P.legaRiprese(r);fila();this.passo(S.pos);
+    P.legaFila(r);P.legaDue(r);P.legaRiprese(r);fila();this.passo(S.pos);
   },
   passo(pos){
     const c=this.c;if(!c)return;c.span=9;c.t0=pos-2.6;c.fondo(true);dice();
     const f=S.rifai||S.fatta||S.frase;if(f)c.tratto(f.from,f.to);
     const alta=Math.min(20,Math.max(9,c.h/(c.hi-c.lo)*.95));
-    S.v.lines.flat().forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.controFatto:TINTE.contro,alta*.38)});
-    S.v.guideNotes.forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.melodiaFatta:TINTE.melodia,alta)});
+    const d=due();if(d)P.passoDue(c,pos,alta);
+    else{S.v.lines.flat().forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.controFatto:TINTE.contro,alta*.38)});
+    S.v.guideNotes.forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.melodiaFatta:TINTE.melodia,alta)})}
     let ora=null;
     if(S.rec||S.live.length){const a=S.live.filter(p=>p.t>=c.t0&&p.t<=c.t0+c.span),g=c.g;g.strokeStyle=TINTE.voce;g.lineWidth=4;g.lineCap=g.lineJoin='round';g.beginPath();let q=null;for(const p of a){const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}g.stroke();if(q&&pos-q.t<.18&&(S.rec||S.allena))ora=c.y(q.y)}
-    else if(S.v.voice)c.linea(S.v.voice.sung,TINTE.voce+'cc',3);
+    else if(d)d.sung&&c.linea(d.sung,TINTE.voce+'cc',3,null,ottava(d.sung,d.curve.length?d.curve:S.v.melody));
+    else if(S.v.voice)c.linea(S.v.voice.sung,TINTE.voce+'cc',3,null,ottava(S.v.voice.sung,S.v.melody));
     c.testina(pos,ora);
     if(!S.v.guideNotes.length&&!S.v.voice&&!S.live.length){const g=c.g;g.fillStyle=TINTE.nome;g.font='500 17px Testo';g.textAlign='center';g.fillText('Qui comparirà la tua voce mentre canti',c.w/2,c.h/2)}
     const l=song().lyrics;if(!this.ol||!l.length)return;
@@ -139,7 +141,7 @@ const FORTE='<p class="nota" style="color:var(--rosa)">Il microfono era troppo f
 P.riprese=()=>{
   const s=song();
   return `<ul class="riprese">${[...s.takes].filter(t=>!(S.fatta?.again&&t.id===S.fatta.prev)).reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(t.name)}</b>${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
-  ${s.guide&&s.takes.filter(t=>t.score&&t.name!=='Il meglio').length>1?'<button class="tasto" data-act="meglio" title="Per ogni frase prende la ripresa cantata meglio">Unisci le frasi migliori</button>':''}`;
+  ${s.guide&&s.takes.filter(t=>t.score&&t.name!=='Il meglio').length>1?'<button class="tasto" data-act="meglio" title="Per ogni frase prende la ripresa cantata meglio">Unisci le frasi migliori</button>':''}${S.v.voice&&!due()?`<button class="tasto" data-act="seconda">${s.second?'Riprendi il controcanto':'Canta il controcanto'}</button>`:''}`;
 };
 P.legaRiprese=r=>r.addEventListener('click',async e=>{
   const m=e.target.closest('[data-tm]'),t=e.target.closest('[data-take]'),p=e.target.closest('[data-rp]');
@@ -233,14 +235,14 @@ P.cori={
   html(){
     if(!S.v.voice)return senzaVoce();
     return `<div class="pagina scorre"><p class="intro">Ogni voce canta con te su un'altra linea, sempre dentro la tonalità del brano. Per un ritornello pieno bastano spesso terza sopra, terza sotto e voce doppia.${S.v.lines.length?' Il controcanto invece segue le note scritte nel MIDI per l\'armonizzatore, e si sente dove quelle note ci sono e tu stai cantando.':''}</p>
-    <div class="canali">${song().choirs.map((c,i)=>`<div class="coro ${c.on?'':'spento'}"><button class="tasto" data-c="${i}" aria-pressed="${c.on}">${CORI[c.kind].join(' ')}</button><div class="pots">${pot({id:'gain'+i,nome:'Livello',v:c.gain,def:.45})}${pot({id:'pan'+i,nome:'Posizione',v:c.pan,min:-1,max:1,def:0,step:.05})}</div></div>`).join('')}</div>
+    <div class="canali">${P.cartaDue()}${song().choirs.map((c,i)=>[c,i]).sort((a,b)=>(b[0].kind==='tua')-(a[0].kind==='tua')).map(([c,i])=>`<div class="coro ${c.on?'':'spento'}"><button class="tasto" data-c="${i}" aria-pressed="${c.on}">${CORI[c.kind].join(' ')}</button><div class="pots">${pot({id:'gain'+i,nome:'Livello',v:c.gain,def:.45})}${pot({id:'pan'+i,nome:'Posizione',v:c.pan,min:-1,max:1,def:0,step:.05})}${c.kind==='tua'?pot({id:'amount',nome:'Intonazione',v:song().second?.amount??.7,def:.7}):''}</div>${c.kind==='tua'?'<button class="link" data-act="seconda" style="align-self:start">Canta altri tratti</button>':''}</div>`).join('')}</div>
     <p class="nota" style="margin-top:20px">Le voci accese salgono sul palco della pagina Mix, dove puoi spostarle trascinandole.</p></div>`;
   },
   lega(r){if(!S.v.voice)return P.legaTono(r);
-    pots(r,(k,v,fine)=>{const c=song().choirs[+k.slice(-1)];c[k.slice(0,-1)]=v;if(fine&&c.on)regola('choirs')});
+    pots(r,(k,v,fine)=>{if(k==='amount'){song().second.amount=v;if(fine)prova(()=>call('second_set',{amount:v}).then(lavora));return}const[,n,i]=k.match(/^(\D+)(\d+)$/),c=song().choirs[+i];c[n]=v;if(fine&&c.on)regola('choirs')});
     r.onclick=e=>{const b=e.target.closest('[data-c]');if(b){const c=song().choirs[b.dataset.c];c.on=!c.on;b.parentElement.classList.toggle('spento',!c.on);b.setAttribute('aria-pressed',c.on);regola('choirs')}}}
 };
-for(let i=0;i<10;i++)potF['pan'+i]=v=>Math.abs(v)<.03?'centro':Math.round(Math.abs(v)*100)+(v<0?' sin.':' des.');
+for(let i=0;i<14;i++)potF['pan'+i]=v=>Math.abs(v)<.03?'centro':Math.round(Math.abs(v)*100)+(v<0?' sin.':' des.');
 
 // ───────────────────────── Timbro ─────────────────────────
 P.timbro={

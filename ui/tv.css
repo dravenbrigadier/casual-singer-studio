@@ -1,0 +1,25 @@
+/* La finestra per la TV: si legge dal divano, niente comandi. */
+body.tv{display:grid;grid-template-rows:auto minmax(0,1fr) 24vh;cursor:none}
+body.tv.mouse{cursor:default}
+.tv header{display:flex;align-items:center;justify-content:space-between;padding:3.4vh 4vw 0;font-size:2.6vh;gap:3vw}
+.tv header div{display:flex;align-items:baseline;gap:1.2em;min-width:0}
+.tv header b{font:700 3.6vh/1.2 Insegna;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tv header span{color:var(--tenue);white-space:nowrap}
+#spia{width:2.6vh;height:2.6vh;border-radius:50%;background:var(--rosso);visibility:hidden}
+.tv.canta #spia{visibility:visible}
+.tv main{display:flex;flex-direction:column;position:relative;min-height:0}
+.tv .righe li{font-size:min(6.2vh,4.4vw);padding:1.5vh 6vw;cursor:inherit}
+.tv .righe li.ora{font-size:min(13.5vh,7.6vw);line-height:1.1;padding:2vh 4vw}
+/* tre luci: si spengono una alla volta e poi si attacca */
+#pronti{position:absolute;left:0;right:0;top:4vh;display:flex;justify-content:center;gap:2.4vh;visibility:hidden}
+#pronti.su{visibility:visible}
+#pronti i{width:3vh;height:3vh;border-radius:50%;background:var(--oro)}
+#pronti i.via{background:var(--velluto-c)}
+.tv .corsia{grid-column:auto}
+.tv section{position:fixed;inset:0;display:none;place-content:center;justify-items:center;text-align:center;background:var(--sipario)}
+.tv[data-stato=attesa] #attesa,.tv[data-stato=voto] #voto{display:grid}
+#attesa{gap:3vh}#attesa img{width:24vh;height:24vh}
+#attesa h1{font-size:9vh;font-weight:800;letter-spacing:-.025em}#attesa p{font-size:3.4vh;color:var(--tenue)}
+#punti{font:800 46vh/.9 Insegna;color:var(--oro);letter-spacing:-.04em}
+#voto.lavora #punti{font-size:9vh;color:var(--luce);letter-spacing:-.02em}
+#dice{font-size:4vh;color:var(--cipria);margin-top:4vh}

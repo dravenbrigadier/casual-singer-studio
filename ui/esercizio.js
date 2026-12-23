@@ -18,10 +18,11 @@ function daRipassare(){
 }
 P.ripasso=()=>{const f=S.ripasso=daRipassare();return f.length?`<section class="ripasso"><h2>Da ripassare</h2><ul>${f.map((p,i)=>`<li role="button" tabindex="0" data-rp="${i}" title="${esc(p.testo)}"><span>${esc(p.testo)}</span><b>${p.voto}</b></li>`).join('')}</ul></section>`:''};
 /** Sceglie una frase: la fila dei comandi parla di lei. */
-async function scegli(f,vaiLi=true){if(S.rec)return;await lascia();S.frase=f;fila();if(vaiLi)cerca(f.from)}
+async function scegli(f,vaiLi=true){if(S.rec)return;if(due()){if(vaiLi)cerca(f.from);return}await lascia();S.frase=f;fila();if(vaiLi)cerca(f.from)}
 
 /** La fila di comandi sotto il testo. Cambia con quello che si sta facendo. */
 P.fila=()=>{
+  if(due())return P.filaDue();
   const s=song(),f=S.frase,orig=s.guide?`<button class="tasto piccolo" data-orig aria-pressed="${S.orig>-40}">${s.midi?'Senti la melodia':'Senti il cantante originale'}</button>`:'';
   const breve=orig.replace('Senti il cantante originale','Senti l\'originale'),testo=t=>`<q class="frase">${esc(t)}</q>`,x='<button class="tondo" data-e="basta" aria-label="Lascia la frase" title="Lascia la frase">✕</button>';
   if(S.rifai)return `<strong data-dice></strong>${testo(S.rifai.testo)}<button class="tasto piccolo" data-e="lascia-stare">Annulla</button>`;
@@ -33,9 +34,10 @@ P.fila=()=>{
     ${s.guide&&(t||!r)?`<button class="tasto piccolo ${t&&t.up!==s.transpose?'oro':''}" data-act="tonalita">${!t?'Trova la tua tonalità':t.up===s.transpose?'Tonalità':`Per la tua voce: ${semi(t.up-s.transpose)}`}</button>`:''}
     ${s.midi?'<button class="tasto piccolo" data-act="midi" title="Melodia, controcanto e velocità">MIDI</button>':''}
     <button class="tasto piccolo" data-act="cuffia">Cuffia e microfono</button>
+    <button class="tasto piccolo" data-act="tv" aria-pressed="${!!S.tv}" title="Testo e melodia a schermo intero su un altro schermo">TV</button>
     <div class="legenda">${S.v.guideNotes.length?`<span><i style="background:${TINTE.melodia}"></i>Melodia</span>`:''}${S.v.lines.length?`<span><i style="background:${TINTE.contro};height:5px"></i>Controcanto</span>`:''}<span><i style="background:${TINTE.voce};height:4px"></i>La tua voce</span></div>`;
 };
-function fila(){const p=$('.pillole');if(!p)return;p.innerHTML=P.fila();p.classList.toggle('scelta-frase',!!(S.frase||S.rifai||S.fatta));dice();ritardo();
+function fila(){const p=$('.pillole');if(!p)return;p.innerHTML=P.fila();p.classList.toggle('scelta-frase',!!(S.frase||S.rifai||S.fatta||due()));dice();ritardo();
   const f=S.rifai||S.fatta||S.frase,a=f&&f.from,b=f&&f.to;$$('.righe li').forEach((e,i)=>{const l=song().lyrics[i];e.classList.toggle('scelta-r',!!f&&(f.riga!=null?f.riga===i:l.end>a+.3&&l.start<b-.3))})}
 /** Le scritte che cambiano mentre la musica va. */
 function dice(){

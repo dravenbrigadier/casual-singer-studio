@@ -1,5 +1,11 @@
 # Novità
 
+## 0.7.0 (23 dicembre 2026)
+
+- **Il controcanto lo canti tu**: una seconda voce registrata sopra la prima, un tratto alla volta. Segui la linea scritta nel MIDI, una terza, una sesta oppure una linea libera; la puoi sentire in cuffia e vedere sullo schermo. Il programma la pulisce, la intona e la mette sul palco del mix. L'ultima registrazione si può annullare.
+- **Testo sulla TV**: il tasto TV apre testo, melodia e voto a schermo intero su un secondo schermo. Tre luci avvisano quando attaccare dopo una pausa. Esc chiude, barra spaziatrice e `R` funzionano anche da lì.
+- Nella pagina Canta la tua voce si vede sopra la melodia anche se la canti un'ottava sotto o sopra.
+
 ## 0.6.0 (23 dicembre 2026)
 
 - **La tonalità giusta per te**: tieni una nota bassa e una alta, e per ogni canzone con la melodia il programma consiglia di quanto spostare la base.

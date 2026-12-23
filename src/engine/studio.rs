@@ -5,11 +5,12 @@ use super::{
     denoise,
     dsp::{peaks, undb, Stereo},
     fx::{self, Mix},
-    link,     lyrics::{self, Whisper},
+    link,
+    lyrics::{self, Whisper},
     melody::{self, Key, Note},
     midi, models, onnx, part,
     pitch::{self, Curve},
-    project::{self, Library, Song, Take, Timbre},
+    project::{self, Library, Second, Song, Take, Timbre},
     score,
     separate::{self, Mdx},
     tune::{self, Choir, Tune},
@@ -82,6 +83,15 @@ struct Work {
     parts: HashMap<String, (String, Buf)>,
     voice: Option<Arc<Stereo>>,
     choir: Option<Arc<Stereo>>,
+    due: Due,
+}
+/// Il controcanto cantato: ripulito, seguito nelle note, da solo in cuffia.
+#[derive(Default, Clone)]
+struct Due {
+    clean: (String, Buf),
+    curve: Arc<Curve>,
+    sung: Arc<Curve>,
+    solo: Option<Arc<Stereo>>,
 }
 #[derive(Clone)]
 struct Open {
@@ -96,6 +106,35 @@ struct Open {
 }
 
 impl Open {
+    /// Linea da seguire per il controcanto: quale, e le sue note (nessuna se è libero).
+    fn second_line(&self) -> (String, Option<Curve>) {
+        let s = &self.song;
+        let mut kind = s.second_line.clone();
+        let written = |k: &str| k.strip_prefix("midi").and_then(|v| v.parse::<usize>().ok()).and_then(|v| self.lines.get(v.wrapping_sub(1)));
+        if kind.is_empty() || (kind.starts_with("midi") && written(&kind).is_none()) {
+            kind = if self.lines.is_empty() { "terza+" } else { "midi1" }.into();
+        }
+        if let Some(l) = written(&kind) {
+            return (kind, Some(l.clone()));
+        }
+        let k = match kind.as_str() {
+            "terza+" => 2,
+            "terza-" => -2,
+            "sesta-" => -5,
+            _ => return (kind, None),
+        };
+        // Senza la melodia originale si parte da quella che ho cantato io
+        let notes: Vec<Note> = if s.guide { melody::notes(&self.melody) } else { self.work.notes.iter().map(|n| Note { midi: n.to, ..n.clone() }).collect() };
+        let key = moved(s.key, s.transpose);
+        let mut c = vec![0f32; (self.base.len() as f64 / SR as f64 / pitch::STEP).ceil() as usize + 1];
+        for n in notes {
+            let (a, b) = ((n.start / pitch::STEP).round() as usize, ((n.end / pitch::STEP).round() as usize).min(c.len()));
+            if a < b {
+                c[a..b].fill(key.degree(n.midi, k));
+            }
+        }
+        (kind, Some(Curve { midi: c }))
+    }
     /// La voce del cantante originale; nei MIDI non c'è, la melodia è suonata da uno strumento.
     fn sung(&self) -> Option<&Stereo> {
         self.guide.as_deref().filter(|_| self.song.midi.is_none())
@@ -111,6 +150,8 @@ pub struct Studio {
     lib: Mutex<PathBuf>,
     pub audio: Audio,
     voice: voice::Voice,
+    /// Presente mentre si canta la seconda voce: linea suonata, con la chiave di come è stata fatta
+    due: Mutex<Option<(String, Option<Arc<Stereo>>)>>,
     link: link::Link,
     open: Mutex<Option<Open>>,
     busy: AtomicBool,
@@ -136,6 +177,45 @@ fn lifted(c: &Curve, n: i32) -> Curve {
 }
 fn moved(k: Key, n: i32) -> Key {
     Key { tonic: (k.tonic as i32 + n).rem_euclid(12) as u8, ..k }
+}
+
+/// Una linea suonata con un timbro morbido, per seguirla mentre si canta.
+fn whistle(c: &Curve, base: &Stereo) -> Stereo {
+    let hop = pitch::STEP * SR as f64;
+    let (mut ph, mut a, mut m) = (0f64, 0f32, 60f32);
+    let x: Vec<f32> = (0..base.len()).map(|i| {
+        let v = c.midi.get((i as f64 / hop) as usize).copied().unwrap_or(0.);
+        if v > 0. {
+            m = if a < 0.02 { v } else { m + (v - m) * 0.004 };
+        }
+        a += (if v > 0. { 1. } else { 0. } - a) * 0.0012;
+        ph = (ph + super::dsp::midi_hz(m) as f64 / SR as f64).fract();
+        let p = ph as f32 * std::f32::consts::TAU;
+        a * (p.sin() + 0.35 * (2. * p).sin() + 0.12 * (3. * p).sin())
+    }).collect();
+    let mut s = Stereo::from_mono(&x);
+    let (l, b) = (fx::loudness(&s), fx::loudness(base).max(-30.));
+    s.gain(if l > -70. { undb(b - 1. - l) } else { 0. });
+    s
+}
+/// Mette `x` nel brano a partire dal secondo `at`.
+fn placed(x: &[f32], at: f64, n: usize) -> Vec<f32> {
+    let s = (at * SR as f64).round() as i64;
+    (0..n as i64).map(|i| usize::try_from(i - s).ok().and_then(|k| x.get(k)).copied().unwrap_or(0.)).collect()
+}
+/// Solo quello che cade tra due istanti.
+fn within(c: &Curve, from: f64, to: f64) -> Curve {
+    Curve { midi: c.midi.iter().enumerate().map(|(i, m)| { let t = i as f64 * pitch::STEP; if t >= from && t < to { *m } else { 0. } }).collect() }
+}
+/// Sostituisce in `x` i campioni da `a` a `z` con quelli di `y`, senza scatti.
+fn graft(x: &mut [f32], y: &[f32], a: usize, z: usize, g: f32) {
+    let (n, f) = (x.len(), (SR / 60) as i64);
+    for i in (a as i64 - f).max(0)..(z as i64 + f).min(n as i64) {
+        let up = if a == 0 { 1. } else { ((i - a as i64 + f) as f32 / (2 * f) as f32).clamp(0., 1.) };
+        let dn = if z == n { 1. } else { ((z as i64 + f - i) as f32 / (2 * f) as f32).clamp(0., 1.) };
+        let (i, h) = (i as usize, up * dn);
+        x[i] = x[i] * (1. - h) + y[i] * g * h;
+    }
 }
 
 /// Cambia la durata senza cambiare la tonalità.
@@ -181,6 +261,7 @@ impl Studio {
             models: local.join("modelli"),
             update_dir: local.join("aggiornamento"),
             voice: voice::Voice { dir: local.join("voce") },
+            due: Mutex::new(None),
             link: link::Link { dir: local.join("link") },
             conf,
             set: Mutex::new(set),
@@ -458,6 +539,7 @@ impl Studio {
         }
         let song = self.lib().open(id)?;
         self.audio.pause();
+        *lock(&self.due) = None;
         let (base, guide, melody, lines) = self.tracks(&song)?;
         *lock(&self.open) = Some(Open { song, base, guide, melody, lines, work: Work::default() });
         self.load_deck();
@@ -466,7 +548,18 @@ impl Studio {
     }
     fn load_deck(&self) {
         if let Some(o) = lock(&self.open).as_ref() {
-            self.audio.load(Deck { t: [Some(o.base.clone()), o.guide.clone(), o.work.voice.clone(), o.work.choir.clone()], ..Default::default() });
+            let mut t = [Some(o.base.clone()), o.guide.clone(), o.work.voice.clone(), o.work.choir.clone()];
+            if let Some(d) = lock(&self.due).as_mut() {
+                // Mentre si canta la seconda voce: la linea al posto dell'originale, e quello che c'è già
+                let (kind, line) = o.second_line();
+                let k = format!("{}|{}|{kind}|{}", o.song.id, o.song.transpose, if o.song.guide { "" } else { &o.work.tuned.0 });
+                if d.0 != k {
+                    *d = (k, line.map(|l| Arc::new(whistle(&l, &o.base))));
+                }
+                t[1] = d.1.clone();
+                t[3] = o.work.due.solo.clone();
+            }
+            self.audio.load(Deck { t, ..Default::default() });
             let m = &o.song.mix;
             for (i, g) in [(0, m.base_db), (2, m.voice_db), (3, m.choir_db)] {
                 self.audio.gain(i, if g <= -40. { 0. } else { undb(g) });
@@ -487,6 +580,11 @@ impl Studio {
             "song": s, "keyName": k.name(), "origKey": s.key.name(),
             "melody": round(&o.melody), "guideNotes": melody::notes(&o.melody), "lines": o.lines.iter().map(melody::notes).collect::<Vec<_>>(), "phrases": melody::phrases(&o.melody, 0.35),
             "peaks": peaks(&o.base.mono(), cols),
+            // Solo mentre si canta la seconda voce: la linea da seguire e quello che c'è già
+            "second": lock(&self.due).is_some().then(|| {
+                let (kind, line) = o.second_line();
+                json!({ "kind": kind, "notes": line.as_ref().map(melody::notes).unwrap_or_default(), "curve": line.as_ref().map(round).unwrap_or_default(), "sung": w.due.solo.is_some().then(|| round(&w.due.sung)) })
+            }),
             "guidePeaks": o.guide.as_ref().map(|g| peaks(&g.mono(), cols)),
             "voice": ready.then(|| json!({ "peaks": peaks(&w.tuned.1, cols), "curve": round(&w.curve.1), "sung": round(&w.sung), "notes": w.notes })),
         }))
@@ -518,6 +616,9 @@ impl Studio {
             let [id, from, to] = v[..] else { return Err("Registrazione persa.".into()) };
             return self.job("ritocco", move |me, p| me.patch(id as u32, from, to, t, lag, p));
         }
+        if let Some(from) = mode.strip_prefix("seconda:").and_then(|x| x.parse().ok()) {
+            return self.job("seconda", move |me, p| me.second_add(from, t, lag, p));
+        }
         let o = self.snapshot()?;
         let id = o.song.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1;
         let at = t.at - lag;
@@ -542,12 +643,9 @@ impl Studio {
         let old = o.song.takes.iter().find(|t| t.id == id).cloned().ok_or("Ripresa non trovata.")?;
         p(0.01, "Metto la frase al suo posto")?;
         let n = o.base.len();
-        let put = |at: f64| -> Vec<f32> {
-            let s = (at * SR as f64).round() as i64;
-            (0..n as i64).map(|i| usize::try_from(i - s).ok().and_then(|k| new.voice.get(k)).copied().unwrap_or(0.)).collect()
-        };
+        let put = |at: f64| placed(&new.voice, at, n);
         let (a, z) = ((from.max(0.) * SR as f64) as usize, ((to * SR as f64) as usize).min(n));
-        let only = |c: &Curve| Curve { midi: c.midi.iter().enumerate().map(|(i, m)| { let t = i as f64 * pitch::STEP; if t >= from && t < to { *m } else { 0. } }).collect() };
+        let only = |c: &Curve| within(c, from, to);
         let mut at = new.at - lag - if o.song.guide { 0. } else { old.nudge as f64 / 1000. };
         let mut y = put(at);
         let c = only(&pitch::detect(&y)?);
@@ -568,13 +666,7 @@ impl Studio {
         let (all, was, l1) = (loud(&x), loud(&x[a..z]), loud(&y[a..z]));
         let l0 = if was > all - 9. { was } else { all };
         let g = undb((l0 - l1).clamp(-18., 18.));
-        let f = (SR / 60) as i64;
-        for i in (a as i64 - f).max(0)..(z as i64 + f).min(n as i64) {
-            let up = if a == 0 { 1. } else { ((i - a as i64 + f) as f32 / (2 * f) as f32).clamp(0., 1.) };
-            let dn = if z == n { 1. } else { ((z as i64 + f - i) as f32 / (2 * f) as f32).clamp(0., 1.) };
-            let (i, h) = (i as usize, up * dn);
-            x[i] = x[i] * (1. - h) + y[i] * g * h;
-        }
+        graft(&mut x, &y, a, z, g);
         let pk = x.iter().fold(0f32, |m, v| m.max(v.abs()));
         if pk > 0.98 {
             x.iter_mut().for_each(|v| *v *= 0.98 / pk);
@@ -606,6 +698,176 @@ impl Studio {
         };
         let now = self.snapshot()?.song.takes.iter().find(|t| t.id == id).and_then(|t| t.score.clone());
         Ok(json!({ "take": id, "prev": old.id, "again": again, "from": from, "to": to, "before": vote(&old.score), "after": vote(&now) }))
+    }
+
+    // ───────────────────────────── controcanto cantato ─────────────────────────────
+
+    /// Aggiunge al controcanto quello che si è appena cantato. Fuori da quel tratto resta com'era.
+    fn second_add(&self, from: f64, new: audio::Take, lag: f64, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let s = &o.song;
+        p(0.01, "Ascolto il controcanto")?;
+        let n = o.base.len();
+        let mut at = new.at - lag;
+        let from = from.max(at).max(0.);
+        let to = (at + new.voice.len() as f64 / SR as f64).min(n as f64 / SR as f64);
+        let mut y = placed(&new.voice, at, n);
+        let mut c = within(&pitch::detect(&y)?, from, to);
+        if c.midi.iter().filter(|m| **m > 0.).count() < 8 {
+            return Err("Non ho sentito una voce: il controcanto è rimasto com'era. Controlla il microfono e riprova.".into());
+        }
+        let (kind, line) = o.second_line();
+        let line = line.map(|l| within(&l, from, to));
+        if let Some(l) = &line {
+            let d = score::delay(&c, l);
+            if (0.02..=0.25).contains(&d.abs()) {
+                at -= d;
+                y = placed(&new.voice, at, n);
+                let k = (d / pitch::STEP).round() as i64;
+                c = Curve { midi: (0..c.midi.len() as i64).map(|i| usize::try_from(i + k).ok().and_then(|i| c.midi.get(i)).copied().unwrap_or(0.)).collect() };
+            }
+        }
+        let (a, z) = ((from * SR as f64) as usize, ((to * SR as f64) as usize).min(n));
+        let f = self.lib().second_path(&s.id)?;
+        let mut x = vec![0f32; n];
+        let loud = |x: &[f32]| fx::loudness(&Stereo::from_mono(x));
+        let pk = y[a..z].iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-4);
+        let mut g = 0.7 / pk;
+        if s.second.is_some() {
+            x = project::read(&f)?.l;
+            x.resize(n, 0.);
+            // Stesso volume di quello che c'è già, anche se il microfono è cambiato
+            let (l0, l1) = (loud(&x), loud(&y[a..z]));
+            if l0 > -60. && l1 > -60. {
+                g = undb((l0 - l1).clamp(-18., 18.)).min(0.98 / pk);
+            }
+        }
+        graft(&mut x, &y, a, z, g);
+        let prev = f.with_extension("prima.flac");
+        if s.second.is_some() {
+            std::fs::rename(&f, &prev).ctx("Il controcanto non si salva")?;
+        }
+        if let Err(e) = codec::keep(&f, &Stereo::from_mono(&x)) {
+            let _ = std::fs::rename(&prev, &f);
+            return Err(e);
+        }
+        let old = s.second.clone();
+        let mut spans: Vec<[f64; 2]> = old.iter().flat_map(|k| &k.spans).flat_map(|k| [[k[0], k[1].min(from)], [k[0].max(to), k[1]]]).filter(|k| k[1] - k[0] > 0.1).chain([[from, to]]).collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        spans.dedup_by(|b, a| b[0] - a[1] < 0.15 && { a[1] = a[1].max(b[1]); true });
+        self.edit(|o| {
+            let rev = old.as_ref().map_or(0, |k| k.rev).max(project::now()) + 1;
+            o.song.second = Some(Second { rev, spans, transpose: o.song.transpose, amount: old.as_ref().map_or(0.7, |k| k.amount) });
+            o.song.second_prev = old;
+            o.song.second_undo = true;
+            if !o.song.choirs.iter().any(|c| c.kind == "tua") {
+                // La stessa linea fatta dal programma adesso è di troppo
+                o.song.choirs.iter_mut().filter(|c| c.kind == kind).for_each(|c| c.on = false);
+                o.song.choirs.push(Choir { kind: "tua".into(), on: true, gain: 0.6, pan: -0.3 });
+            }
+            Ok(())
+        })?;
+        self.render(&part(p, 0.3, 1.))?;
+        let vote = line.map(|l| score::score(&c, &l, (from, to))).filter(|v| v.phrases.iter().any(|p| p.score > 0)).map(|v| v.total);
+        Ok(json!({ "score": vote, "from": from, "to": to, "clipped": new.clipped }))
+    }
+    /// Annulla l'ultima registrazione del controcanto, o lo cancella tutto.
+    fn second_drop(&self, all: bool, p: Prog) -> Res<Value> {
+        let o = self.snapshot()?;
+        let f = self.lib().second_path(&o.song.id)?;
+        let prev = f.with_extension("prima.flac");
+        self.audio.pause();
+        if !all && !o.song.second_undo {
+            return Err("Non c'è niente da annullare.".into());
+        }
+        let back = if all { None } else { o.song.second_prev.clone() };
+        let kind = o.second_line().0;
+        if back.is_some() {
+            std::fs::rename(&prev, &f).ctx("La versione di prima non c'è più")?;
+        }
+        self.edit(|o| {
+            if back.is_none() {
+                // Torna la linea fatta dal programma, che il mio controcanto aveva sostituito
+                o.song.choirs.retain(|c| c.kind != "tua");
+                o.song.choirs.iter_mut().filter(|c| c.kind == kind && kind.starts_with("midi")).for_each(|c| c.on = true);
+            }
+            (o.song.second, o.song.second_prev, o.song.second_undo) = (back.clone(), None, false);
+            Ok(())
+        })?;
+        if back.is_none() {
+            for f in [f.clone(), prev, f.with_extension("lavorata.flac"), f.with_extension("lavorata.txt")] {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        self.render(p)?;
+        Ok(json!({}))
+    }
+    /// Pulisce e intona il controcanto. Restituisce la voce pronta per i cori.
+    fn second_work(&self, o: &Open, d: &mut Due, p: Prog) -> Res<Buf> {
+        let s = &o.song;
+        let e = s.second.as_ref().ok_or("Non c'è il controcanto.")?;
+        let (m, n) = (&s.mix, o.base.len());
+        let f = self.lib().second_path(&s.id)?;
+        let file = f.with_extension("lavorata.flac");
+        let k = format!("{}|{}|{}|{}|{}|{}", s.id, e.rev, m.denoise, m.dereverb, s.timbre.model, if s.timbre.model.is_empty() { 0. } else { s.timbre.amount });
+        if d.clean.0 != k {
+            p(0., "Preparo il controcanto")?;
+            let kept = std::fs::read_to_string(file.with_extension("txt")).is_ok_and(|x| x == k).then(|| project::read(&file).ok()).flatten();
+            let y = match kept {
+                Some(mut y) => { y.resize(n); y.l }
+                None => {
+                    let mut x = project::read(&f)?.l;
+                    x.resize(n, 0.);
+                    let mut y = self.clean(x, m, &part(p, 0., 0.6))?;
+                    if !s.timbre.model.is_empty() {
+                        y = self.voice.convert(&s.timbre.model, &y, s.timbre.amount, &part(p, 0.6, 0.9))?;
+                    }
+                    let _ = std::fs::remove_file(file.with_extension("txt"));
+                    if codec::keep(&file, &Stereo::from_mono(&y)).is_ok() {
+                        let _ = std::fs::write(file.with_extension("txt"), &k);
+                    }
+                    y
+                }
+            };
+            d.curve = Arc::new(pitch::detect(&y)?);
+            d.clean = (k, Arc::new(y));
+        }
+        let c = &d.curve;
+        let (_, line) = o.second_line();
+        let up = (s.transpose - e.transpose) as f32;
+        let mut notes: Vec<Note> = melody::notes(c).into_iter().map(|n| Note { midi: n.midi + up, ..n }).collect();
+        tune::targets(&mut notes, line.as_ref(), &moved(s.key, s.transpose), if line.is_some() { tune::Follow::Melodia } else { tune::Follow::Scala });
+        notes.iter_mut().for_each(|n| n.midi -= up);
+        let t = Tune { on: e.amount > 0.01, amount: e.amount, ..s.tune.clone() };
+        let sh = if t.on { tune::shifts(c, &notes, &t) } else { vec![up; c.midi.len()] };
+        d.sung = Arc::new(Curve { midi: c.midi.iter().zip(&sh).map(|(m, d)| if *m > 0. { m + d } else { 0. }).collect() });
+        let mut y = if t.on || up != 0. { tune::shift(&d.clean.1, c, &sh, 1.) } else { d.clean.1.to_vec() };
+        // Tra una frase e l'altra silenzio: due microfoni aperti insieme raddoppiano il fruscio
+        let near = (0.3 / pitch::STEP) as usize;
+        let mut open = vec![false; c.midi.len() + 1];
+        for i in (0..c.midi.len()).filter(|i| c.midi[*i] > 0.) {
+            let b = (i + near).min(open.len());
+            open[i.saturating_sub(near)..b].fill(true);
+        }
+        let (hop, mut g) = (pitch::STEP * SR as f64, 0f32);
+        for (i, v) in y.iter_mut().enumerate() {
+            let on = open.get((i as f64 / hop) as usize).copied().unwrap_or(false);
+            g += (if on { 1. } else { 0. } - g) * 0.0015;
+            *v *= g;
+        }
+        Ok(Arc::new(y))
+    }
+    /// Toglie eco della stanza e fruscio.
+    fn clean(&self, mut x: Vec<f32>, m: &Mix, p: Prog) -> Res<Vec<f32>> {
+        if m.dereverb > 0.01 {
+            let net = onnx::Net::load(&models::want(&self.models, "eco")?)?;
+            let r = separate::run(&net, ECO, &Stereo::from_mono(&x), false, &part(p, 0., 0.66), "Tolgo l'eco della stanza")?;
+            x.iter_mut().zip(&r.l).for_each(|(a, b)| *a -= b * m.dereverb.min(1.));
+        }
+        if m.denoise > 0.01 {
+            x = denoise::clean(&x, 4. + 30. * m.denoise, &part(p, 0.66, 1.))?;
+        }
+        Ok(x)
     }
     /// Cancella dal disco una ripresa che non è quella attiva.
     fn forget(&self, id: u32) -> Res<()> {
@@ -688,7 +950,7 @@ impl Studio {
         let m = &s.mix;
         let k = format!("{}|{}|{}|{}", s.id, t.id, t.at, t.nudge);
         if w.raw.0 != k {
-            w = Work { raw: (k.clone(), Arc::new(self.aligned(s, t, n)?)), ..Default::default() };
+            w = Work { raw: (k.clone(), Arc::new(self.aligned(s, t, n)?)), due: w.due, ..Default::default() };
         }
         let k = format!("{k}|{}|{}", m.denoise, m.dereverb);
         let kt = if s.timbre.model.is_empty() { k.clone() } else { format!("{k}|{}|{}", s.timbre.model, s.timbre.amount) };
@@ -702,16 +964,7 @@ impl Studio {
         }
         if w.timbre.0 != kt {
             if w.clean.0 != k {
-                let mut x = w.raw.1.to_vec();
-                if m.dereverb > 0.01 {
-                    let net = onnx::Net::load(&models::want(&self.models, "eco")?)?;
-                    let r = separate::run(&net, ECO, &Stereo::from_mono(&x), false, &part(p, 0., 0.3), "Tolgo l'eco della stanza")?;
-                    x.iter_mut().zip(&r.l).for_each(|(a, b)| *a -= b * m.dereverb.min(1.));
-                }
-                if m.denoise > 0.01 {
-                    x = denoise::clean(&x, 4. + 30. * m.denoise, &part(p, 0.3, 0.45))?;
-                }
-                w.clean = (k.clone(), Arc::new(x));
+                w.clean = (k.clone(), Arc::new(self.clean(w.raw.1.to_vec(), m, &part(p, 0., 0.45))?));
             }
             let y = if s.timbre.model.is_empty() { w.clean.1.clone() } else { Arc::new(self.voice.convert(&s.timbre.model, &w.clean.1, s.timbre.amount, &part(p, 0.45, 0.8))?) };
             let _ = std::fs::remove_file(file.with_extension("txt"));
@@ -758,11 +1011,19 @@ impl Studio {
             w.tuned = (k.clone(), if s.tune.on || up != 0. { Arc::new(tune::shift(&x, &c, &sh, 1.)) } else { x });
         }
         w.notes = notes;
+        w.parts.remove("tua");
+        w.due.solo = None;
+        if s.second.is_some() {
+            // La linea può venire dalle note appena corrette
+            let q = Open { work: Work { notes: w.notes.clone(), ..Default::default() }, ..o.clone() };
+            let y = self.second_work(&q, &mut w.due, &part(p, 0.84, 0.86))?;
+            w.parts.insert("tua".into(), (k.clone(), y));
+        }
         let on: Vec<&Choir> = s.choirs.iter().filter(|c| c.on).collect();
         let sung: Vec<Note> = w.notes.iter().map(|n| Note { midi: n.to, ..n.clone() }).collect();
         for (i, ch) in on.iter().enumerate() {
             p(0.86 + 0.06 * i as f32 / on.len() as f32, "Aggiungo i cori")?;
-            if w.parts.get(&ch.kind).is_none_or(|x| x.0 != k) {
+            if ch.kind != "tua" && w.parts.get(&ch.kind).is_none_or(|x| x.0 != k) {
                 let y = match ch.kind.strip_prefix("midi").and_then(|v| v.parse::<usize>().ok()) {
                     Some(v) => match o.lines.get(v.wrapping_sub(1)) {
                         Some(l) => tune::written(&w.tuned.1, &w.sung, &sung, l, tune::octave(&sung, if s.guide { &o.melody } else { l }), &ch.kind),
@@ -780,6 +1041,12 @@ impl Studio {
         v.gain(g);
         p(0.97, "Rifinisco il suono")?;
         w.voice = Some(Arc::new(v));
+        w.due.solo = w.parts.get("tua").map(|x| {
+            let (gain, pan) = s.choirs.iter().find(|c| c.kind == "tua").map_or((0.6, 0.), |c| (c.gain, c.pan));
+            let mut y = fx::choir(&[(x.1.to_vec(), gain, pan)], n);
+            y.gain(g);
+            Arc::new(y)
+        });
         w.choir = (!on.is_empty()).then(|| {
             let parts: Vec<(Vec<f32>, f32, f32)> = on.iter().filter_map(|c| w.parts.get(&c.kind).map(|x| (x.1.to_vec(), c.gain, c.pan))).collect();
             let mut y = fx::choir(&parts, n);
@@ -1088,6 +1355,57 @@ impl Studio {
                 self.audio.record(at, count, o.song.bpm);
                 self.audio.hush(from, to);
                 Ok(json!({ "at": at }))
+            }
+            // Seconda voce: si entra, si sceglie la linea, si registra quanti tratti si vuole
+            "second_open" => {
+                if self.snapshot()?.work.voice.is_none() {
+                    return Err("Prima registra la voce principale: il controcanto si canta sopra di lei.".into());
+                }
+                *lock(&self.due) = Some(Default::default());
+                self.load_deck();
+                self.view()
+            }
+            "second_close" => {
+                *lock(&self.due) = None;
+                self.load_deck();
+                Ok(Value::Null)
+            }
+            "second_line" => {
+                let k = s("line")?;
+                self.edit(|o| { o.song.second_line = k; Ok(()) })?;
+                self.load_deck();
+                self.view()
+            }
+            "second_set" => {
+                let v: f32 = arg(&a, "amount")?;
+                self.edit(|o| { if let Some(k) = o.song.second.as_mut() { k.amount = v.clamp(0., 1.); } Ok(()) })?;
+                Ok(Value::Null)
+            }
+            "second_rec" => {
+                if self.busy.load(Relaxed) {
+                    return Err("C'è un lavoro in corso: aspetta che finisca, poi registra.".into());
+                }
+                if self.audio.recording() {
+                    return Err("Sto già registrando.".into());
+                }
+                let o = self.snapshot()?;
+                if o.song.second.as_ref().is_some_and(|k| k.transpose != o.song.transpose) {
+                    return Err("Il controcanto è stato cantato in un'altra tonalità: riporta la base dov'era, oppure eliminalo e ricantalo.".into());
+                }
+                self.wake(true)?;
+                self.load_deck();
+                self.audio.gain(3, 0.);
+                let from: f64 = arg(&a, "from")?;
+                *lock(&self.rec) = Some(format!("seconda:{from}"));
+                self.audio.record(from, arg(&a, "count")?, o.song.bpm);
+                Ok(Value::Null)
+            }
+            "second_undo" => self.job("seconda-via", |me, p| me.second_drop(false, p)),
+            "second_delete" => self.job("seconda-via", |me, p| me.second_drop(true, p)),
+            // Avvisi tra la finestra principale e quella per la TV
+            "tv" => {
+                self.ui.emit("tv", a);
+                Ok(Value::Null)
             }
             // La frase rifatta va bene: la versione ritoccata precedente non serve più
             "redo_keep" => {
@@ -1441,5 +1759,29 @@ impl Studio {
     }
     fn voice_info(&self) -> Value {
         json!({ "ready": self.voice.ready(), "gpu": self.voice.gpu(), "list": self.voice.list() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn innesto_senza_toccare_il_resto() {
+        let (mut x, y) = (vec![0.5f32; SR * 4], vec![-0.25f32; SR * 4]);
+        graft(&mut x, &y, SR, SR * 2, 2.);
+        assert!(x[..SR - SR / 50].iter().chain(&x[SR * 2 + SR / 50..]).all(|v| *v == 0.5));
+        assert!(x[SR + SR / 50..SR * 2 - SR / 50].iter().all(|v| *v == -0.5));
+        // Le giunzioni sfumano: nessuno scatto
+        assert!(x.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01));
+        graft(&mut x, &y, 0, SR * 4, 1.);
+        assert!(x.iter().all(|v| *v == -0.25));
+    }
+    #[test]
+    fn la_linea_si_sente_solo_dove_c_e() {
+        let mut c = Curve { midi: vec![0.; 250] };
+        c.midi[60..120].fill(69.);
+        let s = whistle(&c, &Stereo::from_mono(&melody::tone(60., SR * 4)));
+        let r = |a: f64, b: f64| super::super::dsp::rms(&s.l[(a * SR as f64) as usize..(b * SR as f64) as usize]);
+        assert!(r(1.2, 1.8) > 0.02 && r(0.2, 0.8) < 1e-5 && r(3., 3.9) < 1e-4);
     }
 }

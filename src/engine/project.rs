@@ -29,6 +29,19 @@ pub struct Timbre {
     /// 0..1: quanto il risultato somiglia al modello
     pub amount: f32,
 }
+/// Il controcanto cantato da chi canta: un solo file lungo quanto il brano, che si riempie a tratti.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Second {
+    /// Cambia a ogni registrazione
+    pub rev: u64,
+    /// Tratti registrati, in secondi
+    pub spans: Vec<[f64; 2]>,
+    /// Tonalità della base quando è stato cantato
+    pub transpose: i32,
+    /// Quanto intonarlo sulla linea, da 0 a 1
+    pub amount: f32,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Song {
@@ -53,6 +66,15 @@ pub struct Song {
     pub mix: Mix,
     pub choirs: Vec<Choir>,
     pub timbre: Timbre,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second: Option<Second>,
+    /// Com'era prima dell'ultima registrazione: il file è `seconda.prima.flac`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second_prev: Option<Second>,
+    /// L'ultima registrazione si può annullare
+    pub second_undo: bool,
+    /// Linea da seguire: "midi1".., "terza+", "terza-", "sesta-", "libera"; vuota = la più adatta
+    pub second_line: String,
 }
 
 pub fn now() -> u64 {
@@ -131,6 +153,9 @@ impl Library {
         let _ = std::fs::remove_dir(d.join("riprese"));
         let _ = std::fs::remove_dir(d);
         Ok(())
+    }
+    pub fn second_path(&self, id: &str) -> Res<PathBuf> {
+        Ok(self.dir(id)?.join("riprese").join("seconda.flac"))
     }
     pub fn take_path(&self, id: &str, take: u32) -> Res<PathBuf> {
         Ok(self.dir(id)?.join("riprese").join(format!("{take}.flac")))

@@ -22,6 +22,8 @@ Songs shown in the pictures are invented.
 - **Timed lyrics**: Whisper transcription, pasted text aligned to the voice, LRC import and export.
 - **Headphone recording** aligned to the track using the real output and capture instants, plus a one-time device delay measurement.
 - **Score** from 0 to 100 against the original melody, and automatic merge of the best phrases from several takes.
+- **Sing your own second voice** over the first, following the MIDI line, a third or a sixth.
+- **Lyrics on the TV**: words, melody and score full screen on a second display.
 - **Practice** the weakest phrases on a loop, slowed down at the same pitch, with a mark for every lap. **Redo a single phrase** without touching the rest of the take.
 - **Your key**: once it knows your range, it suggests how far to move each backing track.
 - **Tuning** to the original melody, the key or the nearest semitone, keeping timbre and vibrato. Every note can be moved by hand.

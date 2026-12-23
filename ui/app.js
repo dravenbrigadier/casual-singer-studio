@@ -6,6 +6,7 @@ function vai(p){
   if(!S.v&&!LIBERE.includes(p))p='canzoni';
   const mic=S.page==='registra'||S.page==='timbro';
   if(S.page==='registra'&&p!=='registra'&&(S.frase||S.fatta||S.allena))lascia();
+  if(p!=='registra'&&due())chiudiSeconda();
   S.page=p;disegna();
   // Il microfono resta acceso solo dove serve
   if(p==='registra')prova(async()=>{S.lag=0;S.vie=(await call('mic',{on:true})).ways;ritorno();ritardo()});else if(mic&&!S.rec)call('mic',{on:false}).catch(()=>{});
@@ -24,7 +25,7 @@ function disegna(){
   const f=document.activeElement?.closest?.('#piano [data-pot]')?.dataset.pot;
   r.innerHTML=P[S.page].html();old.replaceWith(r);P[S.page].lega?.(r);
   if(same){const s=$('.scorre',r);if(s)s.scrollTop=y;if(f)$(`[data-pot="${f}"] svg`,r)?.focus({preventScroll:true})}
-  $$('input[type=range]',r).forEach(riempi);$('#b-rec').disabled=$('#b-play').disabled=!S.v;S.sporco=4;
+  tvSegui();$$('input[type=range]',r).forEach(riempi);$('#b-rec').disabled=$('#b-play').disabled=!S.v;S.sporco=4;
 }
 
 // ───────────── volumi e cuffia ─────────────
@@ -70,6 +71,8 @@ async function finito(j){
     case'esporta':avviso('Esportata: '+d.path.split(/[\\/]/).pop(),'bene',9000);Api.show(d.path).catch(()=>{});return;
     case'ripresa':case'ottimizza':if(j.kind==='ripresa'&&!S.play)cerca(S.da||0);if(d.glitch)avviso('Durante la registrazione il computer ha perso qualche istante di audio. Chiudi i programmi pesanti e, se la voce non è a tempo, ripeti la ripresa.');if(d.nudged)avviso(`Voce ${d.nudged>0?'anticipata':'ritardata'} di ${Math.abs(d.nudged)} ms per stare a tempo.`);S.live=[];break;
     case'ritocco':{const f=S.rifai;S.rifai=null;await ricarica();if(d.glitch)avviso('Durante la registrazione il computer ha perso qualche istante di audio: riascolta bene la frase.');rifatta(d,f);if(S.ancora){S.ancora=false;lavora()}return}
+    case'seconda':S.live=[];S.ancora=false;avviso(d.score!=null?`Controcanto registrato: ${d.score} punti. Riascoltalo, o canta un altro tratto.`:'Controcanto registrato. Riascoltalo, o canta un altro tratto.','bene');if(d.clipped)avviso('Il microfono era troppo forte: abbassa il volume di ingresso o allontanati un po\'.');await ricarica();cerca(Math.max(0,d.from));return;
+    case'seconda-via':S.live=[];S.ancora=false;break;
     case'meglio':avviso('Unite le frasi migliori: '+[...new Set(d.from)].join(', ')+'.','bene');break;
   }
   await ricarica();
@@ -95,12 +98,12 @@ async function rec(){
   if(S.rec){
     // Fermarsi prima della fine della frase vuol dire lasciarla com'era
     if(S.rifai&&S.pos<S.rifai.to-.15)return lasciaStare();
-    S.rec=false;tasti();if(!await prova(async()=>{await call('rec_stop');return true})&&S.rifai){S.frase=S.rifai;S.rifai=null;fila()}return}
+    S.rec=false;tasti();if(due())fila();if(!await prova(async()=>{await call('rec_stop');return true})&&S.rifai){S.frase=S.rifai;S.rifai=null;fila()}return}
   if(S.job)return errore('C\'è un lavoro in corso: aspetta che finisca, poi registra.');
   if(S.page!=='registra')vai('registra');
   if(S.frase||S.fatta||S.allena)await lascia();
-  S.live=[];
-  await prova(async()=>{let from=S.pos;if(from>song().dur-2)from=0;S.da=from;await call('mic',{on:true});ritorno();await call('fader',{i:1,db:S.orig??-60});await call('rec',{from,count:S.set.s.count});S.rec=true;tasti()});
+  S.live=[];const d=due();
+  await prova(async()=>{let from=S.pos;if(from>song().dur-2)from=0;S.da=from;await call('mic',{on:true});ritorno();await call('fader',{i:1,db:d?lineaDb():S.orig??-60});await call(d?'second_rec':'rec',{from,count:S.set.s.count});S.rec=true;tasti();if(d)fila()});
 }
 function tasti(){document.body.classList.toggle('suona',S.play);$('#b-play').classList.toggle('giu',S.play&&!S.rec);$('#b-rec').classList.toggle('giu',S.rec);$('#b-play').setAttribute('aria-label',S.play?'Ferma':'Ascolta');$('#b-rec').setAttribute('aria-label',S.rec?'Ferma la registrazione':'Registra')}
 
@@ -181,12 +184,13 @@ function evento(e,d){
   }
   if(e==='nota'&&S.ascolta){S.ascolta(d);return}
   if(e==='nota'&&d.t!=null&&(S.rec||S.play)){
-    const v=S.v;let m=d.m;if(!v)return;const g=v.melody[Math.round(d.t/.016)]||S.last;if(g){S.last=g;m+=12*Math.round((g-m)/12)}
+    const v=S.v;let m=d.m;if(!v)return;const k=Math.round(d.t/.016),g=v.second?.curve[k]||v.melody[k]||S.last;if(g){S.last=g;m+=12*Math.round((g-m)/12)}
     if(S.rec||S.allena){S.live.push({t:d.t,y:m});if(S.live.length>9000)S.live.splice(0,2000)}
   }
   if(e==='job'){S.job=d;const m=MUTI.includes(d.kind);if(!m||(S.muto??=performance.now())&&performance.now()-S.muto>900){$('#barra').hidden=false;$('#barra-t').textContent=d.text;$('#barra b').style.width=d.f*100+'%'}}
   if(e==='job-end'){S.muto=null;finito(d)}
   if(e==='audio-error'){S.play=false;if(S.rifai)lasciaStare();else if(S.rec){S.rec=false;prova(()=>call('rec_stop'))}tasti();errore(d)}
+  if(e==='tv')tvDice(d);
   if(e==='update'){$('#barra').hidden=false;$('#barra-t').textContent='Scarico la nuova versione';$('#barra b').style.width=d.done/d.total*100+'%'}
 }
 for(const k of['pointermove','pointerdown','pointerup','wheel','keydown','resize'])addEventListener(k,()=>{S.sporco=Math.max(S.sporco,3)},{passive:true,capture:true});
@@ -211,7 +215,7 @@ function giro(t){
   // Durante il conteggio si vedono i secondi che mancano
   const c=pos<0?'−'+Math.ceil(-pos):mmss(pos);if($('#conta').textContent!==c)$('#conta').textContent=c;
   if(!document.hidden&&vivo&&S.v){const v=S.v;if($('#durata').textContent!==mmss(song().dur))$('#durata').textContent=mmss(song().dur);
-    if($('#onda').offsetParent)onda($('#onda'),v.peaks,song().dur,Math.max(0,pos),S.page==='intonazione'&&v.voice?[P.intonazione.vista?.t0||0,(P.intonazione.vista?.t0||0)+(P.intonazione.vista?.span||0)]:null)}
+    if($('#onda').offsetParent)onda($('#onda'),v.peaks,song().dur,Math.max(0,pos),S.page==='intonazione'&&v.voice?[P.intonazione.vista?.t0||0,(P.intonazione.vista?.t0||0)+(P.intonazione.vista?.span||0)]:null,S.page==='registra'&&due()?song().second?.spans:null)}
   if(!document.hidden&&vivo)P[S.page].passo?.(pos,dt);
   requestAnimationFrame(giro);
 }
