@@ -79,6 +79,13 @@ fn main() -> Res<()> {
             let y = denoise::clean(&x.mono(), a[4].parse().unwrap(), p)?;
             codec::write_wav(Path::new(&a[3]), &dsp::Stereo::from_mono(&y))?;
         }
+        "eco" => {
+            let x = codec::decode(Path::new(&a[2]))?.0.mono();
+            let t = std::time::Instant::now();
+            let y = echo::dry(&x, a[4].parse().unwrap(), p)?;
+            println!("\n{:.1}s di voce in {:.2}s", x.len() as f32 / 44100., t.elapsed().as_secs_f32());
+            codec::write_wav(Path::new(&a[3]), &dsp::Stereo::from_mono(&y))?;
+        }
         "pitch" => {
             let (x, _) = codec::decode(Path::new(&a[2]))?;
             println!("{}", serde_json::to_string(&pitch::detect(&x.mono())?.midi).unwrap());

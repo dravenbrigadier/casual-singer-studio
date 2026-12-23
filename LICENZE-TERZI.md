@@ -60,7 +60,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 | Componente | Uso | Origine e condizioni |
 |---|---|---|
 | UVR-MDX-NET Inst HQ 3, Voc FT, KARA 2 | separazione della voce | [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui), modelli del progetto UVR |
-| Reverb HQ | riduzione dell'eco | FoxJoy, distribuito da Ultimate Vocal Remover |
 | Whisper large-v3 turbo | trascrizione | MIT, OpenAI; conversione ONNX di [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | canzoni da un link | Unlicense |
 | [Deno](https://github.com/denoland/deno) | richiesto da yt-dlp per YouTube | MIT |

@@ -1,5 +1,5 @@
 //! Regia: canzoni, riprese, lavorazione e comandi dell'interfaccia.
-use super::{
+use super::{echo, 
     audio::{self, Audio, Deck},
     codec::{self, Tags},
     denoise,
@@ -26,7 +26,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const HQ3: Mdx = Mdx { n_fft: 6144, dim_f: 3072, dim_t: 256, gain: 1.022 };
 const VOC: Mdx = Mdx { n_fft: 7680, dim_f: 3072, dim_t: 256, gain: 1.021 };
 const KARA: Mdx = Mdx { n_fft: 5120, dim_f: 2048, dim_t: 256, gain: 1.065 };
-const ECO: Mdx = Mdx { n_fft: 6144, dim_f: 3072, dim_t: 512, gain: 1.035 };
+
+/// L'eco tolta, per riconoscere un lavoro già fatto: «w» distingue il metodo attuale da quello di prima.
+fn how(m: &Mix) -> String {
+    if m.dereverb > 0.01 { format!("w{}", m.dereverb) } else { "0".into() }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -261,6 +265,8 @@ impl Studio {
         onnx::setup(local.join("scheda-video.json"), set.gpu);
         let lib = if set.library.is_empty() { music } else { set.library.clone().into() };
         update::clean(&local.join("aggiornamento"));
+        // Il modello che toglieva l'eco fino alla 0.9.0 non serve più
+        let _ = std::fs::remove_file(local.join("modelli").join("Reverb_HQ_By_FoxJoy.onnx"));
         Arc::new(Studio {
             audio: Audio::new(ui.clone()),
             ui,
@@ -855,7 +861,7 @@ impl Studio {
         let (m, n) = (&s.mix, o.base.len());
         let f = self.lib().second_path(&s.id)?;
         let file = f.with_extension("lavorata.flac");
-        let k = format!("{}|{}|{}|{}|{}|{}", s.id, e.rev, m.denoise, m.dereverb, s.timbre.model, if s.timbre.model.is_empty() { 0. } else { s.timbre.amount });
+        let k = format!("{}|{}|{}|{}|{}|{}", s.id, e.rev, m.denoise, how(m), s.timbre.model, if s.timbre.model.is_empty() { 0. } else { s.timbre.amount });
         if d.clean.0 != k {
             p(0., "Preparo il controcanto")?;
             let kept = std::fs::read_to_string(file.with_extension("txt")).is_ok_and(|x| x == k).then(|| project::read(&file).ok()).flatten();
@@ -906,14 +912,10 @@ impl Studio {
     /// Toglie eco della stanza e fruscio.
     fn clean(&self, mut x: Vec<f32>, m: &Mix, p: Prog) -> Res<Vec<f32>> {
         if m.dereverb > 0.01 {
-            let r = self.hard(|| {
-                let net = onnx::Net::load(&models::want(&self.models, "eco")?)?;
-                separate::run(&net, ECO, &Stereo::from_mono(&x), false, &part(p, 0., 0.66), "Tolgo l'eco della stanza")
-            })?;
-            x.iter_mut().zip(&r.l).for_each(|(a, b)| *a -= b * m.dereverb.min(1.));
+            x = echo::dry(&x, m.dereverb, &part(p, 0., 0.3))?;
         }
         if m.denoise > 0.01 {
-            x = denoise::clean(&x, 4. + 30. * m.denoise, &part(p, 0.66, 1.))?;
+            x = denoise::clean(&x, 4. + 30. * m.denoise, &part(p, 0.3, 1.))?;
         }
         Ok(x)
     }
@@ -994,10 +996,7 @@ impl Studio {
                 k.nudge = t.nudge;
                 k.score = t.score.clone();
             }
-            if let Some(mut m) = mix {
-                if models::path(&self.models, "eco").is_none() {
-                    m.dereverb = 0.;
-                }
+            if let Some(m) = mix {
                 o.song.mix = m;
             }
             Ok(())
@@ -1020,7 +1019,7 @@ impl Studio {
         if w.raw.0 != k {
             w = Work { raw: (k.clone(), Arc::new(self.aligned(s, t, n)?)), due: w.due, ..Default::default() };
         }
-        let k = format!("{k}|{}|{}", m.denoise, m.dereverb);
+        let k = format!("{k}|{}|{}", m.denoise, how(m));
         let kt = if s.timbre.model.is_empty() { k.clone() } else { format!("{k}|{}|{}", s.timbre.model, s.timbre.amount) };
         // Pulizia e timbro sono i passaggi lenti: il loro risultato resta su disco tra un avvio e l'altro
         let file = self.lib().take_path(&s.id, t.id)?.with_extension("lavorata.flac");

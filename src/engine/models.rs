@@ -34,7 +34,6 @@ pub const LIST: &[Model] = &[
     Model { id: "base", name: "Togli la voce", what: "Separa la base dalla voce del cantante originale", file: "UVR-MDX-NET-Inst_HQ_3.onnx", size: 66_759_214, need: true, license: "Ultimate Vocal Remover", url: uvr!("UVR-MDX-NET-Inst_HQ_3.onnx"), sha: "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc", pick: &[] },
     Model { id: "voce", name: "Isola la voce", what: "Seconda rete per la qualità alta: base più pulita e melodia più precisa", file: "UVR-MDX-NET-Voc_FT.onnx", size: 66_762_490, need: true, license: "Ultimate Vocal Remover", url: uvr!("UVR-MDX-NET-Voc_FT.onnx"), sha: "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111", pick: &[] },
     Model { id: "cori", name: "Conserva i cori", what: "Toglie solo la voce principale e lascia i cori nella base", file: "UVR_MDXNET_KARA_2.onnx", size: 52_786_726, need: false, license: "Ultimate Vocal Remover", url: uvr!("UVR_MDXNET_KARA_2.onnx"), sha: "bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4", pick: &[] },
-    Model { id: "eco", name: "Togli l'eco della stanza", what: "Asciuga una voce registrata in una stanza che rimbomba", file: "Reverb_HQ_By_FoxJoy.onnx", size: 66_780_123, need: false, license: "FoxJoy, Ultimate Vocal Remover", url: uvr!("Reverb_HQ_By_FoxJoy.onnx"), sha: "233bb5c6aaa365e568659a0a81211746fa881f8f47f82d9e864fce1f7692db80", pick: &[] },
     Model {
         id: "testo",
         name: "Trascrivi il testo",

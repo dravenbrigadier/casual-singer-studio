@@ -1,5 +1,10 @@
 # Novità
 
+## 0.9.1 (23 dicembre 2026)
+
+- **«Togli l'eco della stanza» rifatto da zero.** Il modello usato finora riconosce solo l'eco stereo: con un microfono normale, che è mono, impegnava a lungo la scheda video senza togliere quasi niente. Al suo posto c'è un metodo di calcolo (WPE più un filtro sulle code) fatto per un microfono solo. Gira sul processore in pochi secondi e non tocca la scheda video.
+- Non serve più scaricare il modello dell'eco: quello vecchio (67 MB) si cancella da solo.
+
 ## 0.9.0 (23 dicembre 2026)
 
 - **Decidi tu la lavorazione, anche prima di cantare.** Nella pagina Mix ogni passaggio si può spegnere, lasciare all'IA o regolare a mano: togliere l'eco della stanza, pulire dal rumore, equilibrio e dinamica, intonazione. Quello che è spento non viene proprio eseguito.

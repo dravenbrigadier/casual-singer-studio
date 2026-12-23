@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.9.0-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
+  <img src="https://img.shields.io/badge/versione-0.9.1-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-7d5c8f?style=for-the-badge&labelColor=260d18&logo=rust&logoColor=white" alt="Rust e Tauri 2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Licenza MIT"></a>
@@ -69,7 +69,7 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 
 ### Voce
 - Intonazione sulla melodia dell'originale, sulla scala o sui semitoni, da naturale a effetto robot.
-- Rumore di fondo ed eco della stanza ridotti con reti neurali.
+- Rumore di fondo ridotto con una rete neurale; eco della stanza asciugata in pochi secondi dal processore, senza modelli da scaricare.
 - Equilibrio avvicinato a quello della voce originale, dinamica, sibilanti, riverbero, eco a tempo.
 - Modello della propria voce (RVC) da 5-10 minuti di registrazioni.
 

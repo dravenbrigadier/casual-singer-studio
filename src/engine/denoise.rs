@@ -1,4 +1,4 @@
-//! Pulizia della voce: DeepFilterNet3 per il rumore, una rete MDX per l'eco della stanza.
+//! Pulizia della voce: DeepFilterNet3 per il rumore. L'eco della stanza è in `echo`.
 use super::{dsp::resample, dsp::undb, onnx, Ctx, Prog, Res, SR};
 use ort::{session::Session, value::Tensor};
 use realfft::{num_complex::Complex32, RealFftPlanner};

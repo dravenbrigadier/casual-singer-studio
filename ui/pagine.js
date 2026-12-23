@@ -284,7 +284,7 @@ async function campioni(name){
 potF.loud=v=>v.toFixed(0)+' LUFS';
 /** I passaggi della voce. Si scelgono anche prima di cantare: quello deciso a mano l'IA non lo tocca più. */
 const LAVORI={
-  dereverb:{nome:'Togli l\'eco della stanza',cosa:'Il passaggio più lento. Se canti in una stanza che non rimbomba puoi spegnerlo.',pots:[['dereverb','Quanto',.4]]},
+  dereverb:{nome:'Togli l\'eco della stanza',cosa:'Asciuga la voce ripresa in una stanza che rimbomba.',pots:[['dereverb','Quanto',.4]]},
   denoise:{nome:'Pulizia dal rumore',cosa:'Ventole, fruscio, traffico.',pots:[['denoise','Quanto',.5]]},
   shape:{nome:'Equilibrio e dinamica',cosa:'Avvicina il timbro al disco e tiene la voce sempre in primo piano.',pots:[['tone','Equilibrio',.4],['comp','Compressore',.5],['level','Livella le frasi',.6],['deess','Sibilanti',.4],['air','Aria',.25]]}
 };
@@ -292,8 +292,8 @@ const modo=k=>song().auto[k]?'ia':LAVORI[k].pots.every(([p])=>song().mix[p]<.005
 P.lavora=()=>{
   const s=song(),m=s.mix,voce=!!S.v.voice,seg=(k,ora,l)=>`<div class="scelta stretto" data-passo="${k}" role="group">${l.map(([v,n])=>`<button data-m="${v}" aria-pressed="${v===ora}">${n}</button>`).join('')}</div>`;
   return `<section class="gruppo"><div class="riga"><h2>Lavorazione della voce</h2>${voce?'<button class="tasto piccolo spinta" data-act="ottimizza" title="L\'IA riascolta la ripresa e sceglie da capo tutte le regolazioni">Fai tu, IA</button>':''}</div>
-    ${Object.entries(LAVORI).map(([k,p])=>{const o=modo(k),manca=k==='dereverb'&&o==='ia'&&!has('eco');return `<div class="passo"><b>${p.nome}</b>${seg(k,o,[['no','Spento'],['ia','Decide l\'IA'],['mano','A mano']])}
-      ${o==='ia'&&voce&&!manca&&p.pots.every(([id])=>m[id]<.005)?'<p class="nota">L\'IA ha ascoltato la ripresa: qui non serve.</p>':o==='mano'||(o==='ia'&&voce&&!manca)?`<div class="pots ${p.pots.length>1?'doppi':''}">${p.pots.map(([id,n,def])=>pot({id,nome:n,v:m[id],def})).join('')}</div>`:`<p class="nota">${manca?'Ora non lavora: manca il modello, si scarica dalla pagina Modelli IA.':p.cosa}</p>`}</div>`}).join('')}
+    ${Object.entries(LAVORI).map(([k,p])=>{const o=modo(k);return `<div class="passo"><b>${p.nome}</b>${seg(k,o,[['no','Spento'],['ia','Decide l\'IA'],['mano','A mano']])}
+      ${o==='ia'&&voce&&p.pots.every(([id])=>m[id]<.005)?'<p class="nota">L\'IA ha ascoltato la ripresa: qui non serve.</p>':o==='mano'||(o==='ia'&&voce)?`<div class="pots ${p.pots.length>1?'doppi':''}">${p.pots.map(([id,n,def])=>pot({id,nome:n,v:m[id],def})).join('')}</div>`:`<p class="nota">${p.cosa}</p>`}</div>`}).join('')}
     <div class="passo"><b>Intonazione</b>${seg('tune',s.tune.on?'si':'no',[['no','Spenta'],['si','Accesa']])}${s.tune.on&&voce?'<p class="nota">I dettagli sono nella pagina Intonazione.</p>':''}</div>
     <button class="link" data-act="piano" style="align-self:start">Usa queste scelte anche per le altre canzoni</button></section>`;
 };
@@ -304,7 +304,6 @@ function cambiaPasso(k,v){
   const s=song();
   if(k==='tune'){s.tune.on=v==='si';regola('tune');return disegna()}
   if(v===modo(k))return;
-  if(k==='dereverb'&&v!=='no'&&!has('eco'))return serveModello('eco');
   s.auto[k]=v==='ia';
   if(v==='no')LAVORI[k].pots.forEach(([p])=>s.mix[p]=0);
   if(v==='mano'&&LAVORI[k].pots.every(([p])=>s.mix[p]<.005))LAVORI[k].pots.forEach(([p,,d])=>s.mix[p]=d);
@@ -331,7 +330,7 @@ P.mix={
   },
   lega(r){if(S.v.voice)
     Palco.lega(r,song(),(p,fine)=>{if(p.coro){Object.assign(song().choirs[p.i],{gain:p.v,pan:p.pan});if(fine)regola('choirs')}else volume(p.id==='base'?0:2,p.v,fine)});
-    pots(r,(k,v,fine)=>{if(k==='choir_db')return volume(3,v<=-40?-60:v,fine);song().mix[k]=v;if(fine){if(k==='dereverb'&&v>0&&!has('eco')){song().mix.dereverb=0;disegna();return serveModello('eco')}
+    pots(r,(k,v,fine)=>{if(k==='choir_db')return volume(3,v<=-40?-60:v,fine);song().mix[k]=v;if(fine){
       // Chi muove un cursore ha deciso: da qui in poi l'IA non lo cambia
       const p=Object.keys(LAVORI).find(p=>LAVORI[p].pots.some(x=>x[0]===k)),prima=p&&modo(p);if(p&&song().auto[p]){song().auto[p]=false;regola('auto',true)}
       regola('mix',k==='loud');if(p&&modo(p)!==prima||p&&!$(`[data-passo=${p}] [data-m=mano][aria-pressed=true]`,r))disegna()}});

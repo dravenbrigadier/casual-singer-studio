@@ -3,6 +3,7 @@ pub mod audio;
 pub mod codec;
 pub mod denoise;
 pub mod dsp;
+pub mod echo;
 pub mod fx;
 pub mod link;
 pub mod lyrics;
