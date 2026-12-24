@@ -1,5 +1,5 @@
 //! Le canzoni su disco: una cartella ciascuna, con audio e `brano.json`.
-use super::{codec, dsp::Stereo, fx::Mix, lyrics::Line, midi, melody::Key, melody::Note, score::Score, tune::Choir, tune::Tune, Ctx, Res};
+use super::{codec, dsp::Stereo, fx::Look, fx::Mix, lyrics, lyrics::Line, midi, melody::Key, melody::Note, score::Score, tune::Choir, tune::Tune, Ctx, Res};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,61 @@ pub struct Take {
     /// Chi canta, se la ripresa è di una serata
     #[serde(skip_serializing_if = "String::is_empty")]
     pub singer: String,
+    /// In un duetto, di chi è la voce: 0 il primo, 1 il secondo
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<u8>,
+    /// Le immagini della webcam: quale file vale in quale tratto
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<Shot>,
+}
+impl Take {
+    /// Una ripresa cantata tutta di seguito, non composta da altre.
+    pub fn plain(&self) -> bool {
+        self.name != BEST && !self.name.ends_with(PATCHED)
+    }
+}
+pub const BEST: &str = "Il meglio";
+pub const PATCHED: &str = " ritoccata";
+/// Un tratto ripreso dalla webcam: il file `<file>.cam`, da `from` a `to` secondi del brano.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Shot {
+    pub file: u32,
+    pub from: f64,
+    pub to: f64,
+}
+/// Toglie da `old` quello che cade tra `from` e `to`.
+pub fn cut(old: &[Shot], from: f64, to: f64) -> Vec<Shot> {
+    old.iter().flat_map(|s| [Shot { to: s.to.min(from), ..s.clone() }, Shot { from: s.from.max(to), ..s.clone() }]).filter(|s| s.to - s.from > 0.05).collect()
+}
+/// Due cantanti sulla stessa canzone. Ognuno ha le sue riprese; le righe dicono a chi tocca.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Duet {
+    pub names: [String; 2],
+    /// La ripresa scelta per ognuno, 0 se deve ancora cantare
+    pub takes: [u32; 2],
+    /// Chi si sta registrando o ritoccando
+    pub now: u8,
+    pub db: [f32; 2],
+    pub pan: [f32; 2],
+    /// Di chi è il modello della pagina Timbro
+    pub model: u8,
+}
+impl Default for Duet {
+    fn default() -> Self {
+        Duet { names: Default::default(), takes: [0; 2], now: 0, db: [0.; 2], pan: [-0.2, 0.2], model: 0 }
+    }
+}
+/// Una esibizione nel diario dei progressi. Resta anche se la canzone si elimina.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub song: String,
+    pub take: u32,
+    pub when: u64,
+    pub title: String,
+    pub singer: String,
+    pub score: Score,
 }
 /// La serata: chi deve cantare, chi ha cantato, e i nomi già usati.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -71,15 +126,17 @@ pub struct Plan {
     pub auto: Auto,
     pub mix: Mix,
     pub tune: Tune,
+    pub refrain: Option<Look>,
 }
 impl Plan {
     pub fn of(s: &Song) -> Plan {
-        Plan { auto: s.auto.clone(), mix: s.mix.clone(), tune: s.tune.clone() }
+        Plan { auto: s.auto.clone(), mix: s.mix.clone(), tune: s.tune.clone(), refrain: s.refrain.clone() }
     }
     /// I volumi dipendono dalla canzone: restano i suoi.
     pub fn put(&self, s: &mut Song) {
         s.auto = self.auto.clone();
         s.tune = self.tune.clone();
+        s.refrain = self.refrain.clone();
         s.mix = Mix { voice_db: s.mix.voice_db, base_db: s.mix.base_db, choir_db: s.mix.choir_db, ..self.mix.clone() };
     }
 }
@@ -130,6 +187,46 @@ pub struct Song {
     pub second_undo: bool,
     /// Linea da seguire: "midi1".., "terza+", "terza-", "sesta-", "libera"; vuota = la più adatta
     pub second_line: String,
+    /// Uno spazio diverso per la voce nei ritornelli
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refrain: Option<Look>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duet: Option<Duet>,
+}
+impl Song {
+    /// Sceglie la ripresa su cui si lavora. In un duetto diventa quella di chi l'ha cantata.
+    pub fn choose(&mut self, id: u32) {
+        self.active = id;
+        if let (Some(d), Some(t)) = (self.duet.as_mut(), self.takes.iter_mut().find(|t| t.id == id)) {
+            let p = *t.part.get_or_insert(d.now) as usize % 2;
+            d.now = p as u8;
+            d.takes[p] = id;
+        }
+    }
+    /// Toglie una ripresa. Se era quella scelta ne prende un'altra, in un duetto dello stesso cantante.
+    pub fn drop_take(&mut self, id: u32) {
+        self.takes.retain(|t| t.id != id);
+        match self.duet.as_mut() {
+            Some(d) => {
+                for p in 0..2u8 {
+                    if d.takes[p as usize] == id {
+                        d.takes[p as usize] = self.takes.iter().rev().find(|t| t.part == Some(p)).map_or(0, |t| t.id);
+                    }
+                }
+                self.active = d.takes[d.now as usize % 2];
+            }
+            None if self.active == id => self.active = self.takes.last().map_or(0, |t| t.id),
+            None => {}
+        }
+    }
+    /// I tratti che toccano a un cantante. Senza testo nessuno: vuol dire tutto il brano.
+    pub fn turns(&self, part: u8) -> Vec<(f64, f64)> {
+        lyrics::spans(&self.lyrics, &self.lyrics.iter().map(|l| l.who == part || l.who == 2).collect::<Vec<_>>())
+    }
+    /// Il nome da scrivere accanto a una ripresa.
+    pub fn who(&self, t: &Take) -> String {
+        self.duet.as_ref().zip(t.part).map_or_else(|| t.singer.clone(), |(d, p)| d.names[p as usize % 2].clone())
+    }
 }
 
 pub fn now() -> u64 {
@@ -200,7 +297,7 @@ impl Library {
         for sub in ["riprese", "."] {
             for e in std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n == "melodia.json" || n == "brano.mid" || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
+                if n == "melodia.json" || n == "accordi.json" || n == "brano.mid" || n.ends_with(".cam") || n.ends_with(".flac") || n.ends_with(".parziale") || n.ends_with(".lavorata.txt") {
                     std::fs::remove_file(e.path()).ctx("La canzone non si elimina")?;
                 }
             }
@@ -214,6 +311,21 @@ impl Library {
     pub fn second_path(&self, id: &str) -> Res<PathBuf> {
         Ok(self.dir(id)?.join("riprese").join("seconda.flac"))
     }
+    pub fn cam_path(&self, id: &str, n: u32) -> Res<PathBuf> {
+        Ok(self.dir(id)?.join("riprese").join(format!("{n}.cam")))
+    }
+    /// Cancella le immagini che nessuna ripresa usa più.
+    pub fn sweep(&self, s: &Song) {
+        let Ok(d) = self.dir(&s.id) else { return };
+        for e in std::fs::read_dir(d.join("riprese")).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if let Some(k) = n.strip_suffix(".cam").and_then(|k| k.parse::<u32>().ok()) {
+                if !s.takes.iter().flat_map(|t| &t.shots).any(|x| x.file == k) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
     pub fn take_path(&self, id: &str, take: u32) -> Res<PathBuf> {
         Ok(self.dir(id)?.join("riprese").join(format!("{take}.flac")))
     }
@@ -226,6 +338,26 @@ pub fn read(p: &Path) -> Res<Stereo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duetto_e_riprese() {
+        let t = |id, part| Take { id, part, name: format!("Ripresa {id}"), ..Default::default() };
+        let mut s = Song { takes: vec![t(1, Some(0)), t(2, Some(1)), t(3, Some(1)), t(4, None)], duet: Some(Duet { takes: [1, 3], ..Default::default() }), active: 1, ..Default::default() };
+        s.choose(2);
+        assert_eq!((s.active, s.duet.as_ref().unwrap().now, s.duet.as_ref().unwrap().takes), (2, 1, [1, 2]));
+        s.choose(4);
+        assert_eq!(s.takes[3].part, Some(1), "una ripresa di prima diventa di chi sta cantando");
+        s.drop_take(4);
+        assert_eq!((s.active, s.duet.as_ref().unwrap().takes), (3, [1, 3]));
+        s.drop_take(1);
+        assert_eq!((s.active, s.duet.as_ref().unwrap().takes), (3, [0, 3]));
+        s.duet = None;
+        s.drop_take(3);
+        assert_eq!(s.active, 2);
+        let v = cut(&[Shot { file: 1, from: 0., to: 10. }], 4., 6.);
+        assert_eq!(v.iter().map(|s| (s.from, s.to)).collect::<Vec<_>>(), [(0., 4.), (6., 10.)]);
+        // Le canzoni scritte dalle versioni di prima si aprono
+        assert!(serde_json::from_str::<Song>(r#"{"title":"x","lyrics":[{"start":0,"end":1,"words":[]}],"takes":[{"id":1,"score":{"total":5,"pitch":5,"timing":5,"cover":5,"cents":0,"late":0,"phrases":[]}}]}"#).is_ok());
+    }
     #[test]
     fn cartelle() {
         assert_eq!(slug("AC/DC: Live?"), "AC DC Live");

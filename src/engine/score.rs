@@ -6,6 +6,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Score {
     pub total: u32,
     pub pitch: u32,
@@ -16,6 +17,23 @@ pub struct Score {
     /// Ritardo medio in millisecondi (negativo = in anticipo)
     pub late: f32,
     pub phrases: Vec<Part>,
+    /// Nota per nota, all'altezza a cui si è cantato
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Hit>,
+    /// Dalla nota più bassa alla più alta tenute davvero
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<[f32; 2]>,
+}
+/// Come è venuta una nota della tastiera, sommando tutte le volte che c'era.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Hit {
+    pub midi: u8,
+    /// Secondi cantati
+    pub secs: f32,
+    /// Quanta parte era intonata, da 0 a 1
+    pub good: f32,
+    /// Scarto medio in centesimi di semitono
+    pub cents: f32,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Part {
@@ -112,7 +130,32 @@ pub fn score(me: &Curve, guide: &Curve, range: (f64, f64)) -> Score {
     out.late = super::dsp::median(&mut lates) * 1000.;
     let mut d: Vec<f32> = me.midi.iter().zip(&guide.midi).filter(|(a, b)| **a > 0. && **b > 0.).map(|(a, b)| off(*a, *b)).filter(|d| d.abs() < 1.2).collect();
     out.cents = super::dsp::median(&mut d) * 100.;
+    detail(&mut out, &gn, me, range);
     out
+}
+/// Quali note riescono e quali no, e fin dove si arriva.
+fn detail(out: &mut Score, gn: &[Note], me: &Curve, range: (f64, f64)) {
+    let mut by: std::collections::BTreeMap<u8, [f32; 3]> = Default::default();
+    for n in gn.iter().filter(|n| n.start >= range.0 - 0.1 && n.end <= range.1 + 0.3) {
+        let (a, b) = ((n.start / STEP) as usize, ((n.end / STEP) as usize).min(me.midi.len()));
+        // L'attacco e la fine scivolano: si giudica il corpo della nota
+        let e = (b.saturating_sub(a) / 6).min(5);
+        let mut u: Vec<f32> = me.midi.get(a + e..b.saturating_sub(e)).unwrap_or_default().iter().copied().filter(|m| *m > 0.).collect();
+        if u.len() < 5 {
+            continue;
+        }
+        let len = u.len() as f32;
+        let near = u.iter().filter(|m| off(**m, n.midi).abs() < 0.5).count() as f32;
+        let mid = super::dsp::median(&mut u);
+        let d = off(mid, n.midi);
+        let k = by.entry((mid - d).round().clamp(0., 127.) as u8).or_default();
+        k[0] += len;
+        k[1] += near;
+        k[2] += d.clamp(-2., 2.) * len;
+    }
+    out.notes = by.iter().map(|(m, k)| Hit { midi: *m, secs: (k[0] * STEP as f32 * 100.).round() / 100., good: (k[1] / k[0] * 100.).round() / 100., cents: (k[2] / k[0] * 100.).round() }).collect();
+    let held: Vec<u8> = out.notes.iter().filter(|h| h.secs > 0.25 && h.good > 0.4).map(|h| h.midi).collect();
+    out.range = held.first().zip(held.last()).map(|(a, b)| [*a as f32, *b as f32]);
 }
 
 /// Per ogni frase sceglie la ripresa cantata meglio: (inizio, fine, ripresa).
@@ -144,6 +187,8 @@ mod tests {
         assert!(p.total >= 97, "{p:?}");
         assert_eq!(p.phrases.len(), 2);
         assert!(score(&song(-12., 0, false), &g, (0., 1e9)).total >= 97, "un'ottava sotto vale uguale");
+        assert_eq!((p.range, p.notes.len()), (Some([60., 67.]), 5));
+        assert!(p.notes.iter().all(|h| h.good > 0.95 && (h.cents - 10.).abs() < 2.), "{:?}", p.notes);
         let flat = score(&song(-0.7, 0, false), &g, (0., 1e9));
         assert!(flat.total < p.total - 8 && flat.cents < -60., "{flat:?}");
         assert!(score(&song(2., 0, false), &g, (0., 1e9)).total < 45);

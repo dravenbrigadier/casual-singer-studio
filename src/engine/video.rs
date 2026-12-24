@@ -1,5 +1,5 @@
 //! Video karaoke: disegna ogni fotogramma, lo comprime in H.264, aggiunge l'audio AAC e scrive un MP4.
-use super::{dsp::Stereo, lyrics::Line, melody::Note, pitch::Curve, pitch::STEP, Ctx, Prog, Res, SR};
+use super::{cam::{Reel, Shot}, dsp::Stereo, lyrics::Line, melody::Note, pitch::Curve, pitch::STEP, Ctx, Prog, Res, SR};
 use fontdue::{Font, FontSettings};
 use openh264::{encoder, formats::YUVSource, OpenH264API};
 use rayon::prelude::*;
@@ -21,6 +21,8 @@ const LIGHT: Rgb = [0xff, 0xf3, 0xe8];
 const SOFT: Rgb = [0xd0, 0xa9, 0xb4];
 const PAST: Rgb = [0x85, 0x50, 0x5f];
 const GOLD: Rgb = [0xff, 0xc6, 0x5c];
+/// Il secondo cantante di un duetto
+const MINT: Rgb = [0x5e, 0xe3, 0xba];
 const LILAC: Rgb = [0xb9, 0x8f, 0xd6];
 const LILAC_DONE: Rgb = [0x6d, 0x4a, 0x86];
 const BLUE: Rgb = [0x7d, 0x8f, 0xd0];
@@ -36,9 +38,30 @@ pub struct Scene {
     pub harmony: Vec<Note>,
     /// La mia voce, se si sente nel video
     pub sung: Option<Curve>,
+    /// La voce del secondo, in un duetto
+    pub sung2: Option<Curve>,
     /// Voto da mostrare alla fine
     pub score: Option<u32>,
+    /// I due nomi e i loro voti
+    pub duet: Option<[(String, Option<u32>); 2]>,
+    /// Le immagini della webcam, per ognuno dei due (o solo per il primo)
+    pub films: Vec<Film>,
     pub dur: f64,
+}
+/// Il filmato di un cantante: quale file vale in quale tratto del brano.
+#[derive(Default)]
+pub struct Film {
+    pub part: u8,
+    pub reels: HashMap<u32, Reel>,
+    pub shots: Vec<super::project::Shot>,
+    /// Secondi da aggiungere all'istante delle immagini
+    pub late: f64,
+}
+impl Film {
+    fn at(&mut self, t: f64) -> Option<&Shot> {
+        let s = self.shots.iter().find(|s| t >= s.from && t < s.to).or_else(|| self.shots.iter().min_by(|a, b| { let d = |s: &super::project::Shot| (s.from - t).max(t - s.to); d(a).total_cmp(&d(b)) }))?;
+        self.reels.get_mut(&s.file)?.at(t + self.late)
+    }
 }
 
 struct Run {
@@ -51,6 +74,15 @@ struct Run {
 
 pub struct Painter<'a> {
     s: &'a Scene,
+    films: Vec<Film>,
+    /// Lo sfondo di questo fotogramma: tinta unita o webcam
+    back: Vec<u8>,
+    /// Dove comincia la corsia delle note, dove sta il verso, quanto è grande
+    lane: usize,
+    eye: f32,
+    zoom: f32,
+    /// Da che altezza in giù si vede il testo
+    roof: f32,
     fonts: [Font; 3],
     px: Vec<u8>,
     /// Per ogni verso: righe (parole da, a) e corpo del carattere quando si canta
@@ -64,6 +96,33 @@ pub struct Painter<'a> {
     up: f32,
 }
 
+/// Riempie le colonne da `a` a `b` con l'immagine, tagliata per coprirle, più scura dove passa il testo.
+fn show(px: &mut [u8], m: &Shot, a: usize, b: usize, dim: f32) {
+    if a >= b || m.w < 2 || m.h < 2 {
+        return;
+    }
+    // Mentre la divisione scorre l'immagine non cambia misura
+    let wide = ((b - a) as f32).max(W as f32 / 2.);
+    let k = (wide / m.w as f32).max(H as f32 / m.h as f32);
+    let (ox, oy) = ((m.w as f32 - (b - a) as f32 / k) / 2., (m.h as f32 - H as f32 / k) / 2.);
+    let xs: Vec<(usize, usize, i32)> = (a..b).map(|x| {
+        let u = (ox + (x - a) as f32 / k).clamp(0., (m.w - 1) as f32 - 0.001);
+        (u as usize * 3, (u as usize + 1).min(m.w - 1) * 3, (u.fract() * 256.) as i32)
+    }).collect();
+    px.par_chunks_exact_mut(W * 3).enumerate().for_each(|(y, row)| {
+        let v = (oy + y as f32 / k).clamp(0., (m.h - 1) as f32 - 0.001);
+        let (r0, r1, fy) = (&m.px[v as usize * m.w * 3..], &m.px[(v as usize + 1).min(m.h - 1) * m.w * 3..], (v.fract() * 256.) as i32);
+        let f = y as f32;
+        let shade = (0.5 + 0.5 * (f / 150.).min(1.)).min(1. - 0.68 * smooth(((f - 470.) / 330.) as f64)) * (1. - dim);
+        let g = (shade * 256.) as i32;
+        for (o, (i, j, fx)) in row[a * 3..b * 3].chunks_exact_mut(3).zip(&xs) {
+            for n in 0..3 {
+                let p = (r0[i + n] as i32 * (256 - fx) + r0[j + n] as i32 * fx) * (256 - fy) + (r1[i + n] as i32 * (256 - fx) + r1[j + n] as i32 * fx) * fy;
+                o[n] = (((p >> 16) * g) >> 8) as u8;
+            }
+        }
+    });
+}
 fn smooth(x: f64) -> f32 {
     let x = x.clamp(0., 1.) as f32;
     x * x * (3. - 2. * x)
@@ -73,7 +132,9 @@ fn lerp(a: Rgb, b: Rgb, k: f32) -> Rgb {
 }
 
 impl<'a> Painter<'a> {
-    pub fn new(s: &'a Scene) -> Res<Self> {
+    /// `films` passa qui: per leggere un'immagine il file deve poter scorrere.
+    pub fn new(s: &'a Scene, films: Vec<Film>) -> Res<Self> {
+        let film = !films.is_empty();
         let f = |b: &[u8]| Font::from_bytes(b, FontSettings { scale: 120., ..Default::default() }).map_err(|e| format!("Carattere non valido: {e}"));
         let fonts = [f(include_bytes!("../../assets/caratteri/insegna-500.ttf"))?, f(include_bytes!("../../assets/caratteri/insegna-700.ttf"))?, f(include_bytes!("../../assets/caratteri/insegna-800.ttf"))?];
         let mut m: Vec<f32> = s.guide.iter().chain(&s.harmony).map(|n| n.midi).collect();
@@ -93,7 +154,8 @@ impl<'a> Painter<'a> {
             (c - h, c + h)
         };
         let first = s.lines.first().map(|l| l.start).or(s.guide.first().map(|n| n.start)).unwrap_or(0.);
-        let mut p = Painter { s, fonts, px: vec![0; W * H * 3], rows: vec![], cache: HashMap::new(), range, lead: (5.8 - first).clamp(0.4, 6.), tail: if s.score.is_some() { 5. } else { 1. }, card: first - 3.1, up };
+        let (lane, eye, zoom, roof) = if film { (H - 150, 742., 0.62, 520.) } else { (LANE, EYE, 1., 95.) };
+        let mut p = Painter { s, films, back: vec![0; W * H * 3], lane, eye, zoom, roof, fonts, px: vec![0; W * H * 3], rows: vec![], cache: HashMap::new(), range, lead: (5.8 - first).clamp(0.4, 6.), tail: if s.score.is_some() { 5. } else { 1. }, card: first - 3.1, up };
         p.rows = s.lines.iter().map(|l| p.wrap(l)).collect();
         Ok(p)
     }
@@ -103,17 +165,18 @@ impl<'a> Painter<'a> {
     /// Un verso lungo va su due righe, altrimenti si stringe il carattere.
     fn wrap(&self, l: &Line) -> (Vec<(usize, usize)>, f32) {
         const MAX: f32 = 1720.;
+        let z = self.zoom;
         let n = l.words.len();
         let text = |a: usize, b: usize| l.words[a..b].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
         let one = self.width(&text(0, n), 2, 100.).max(1.);
         let size = MAX / one * 100.;
-        if size >= 92. || n < 2 {
-            return (vec![(0, n)], size.clamp(40., 138.));
+        if size >= 92. * z || n < 2 {
+            return (vec![(0, n)], size.clamp(40., 138. * z));
         }
         // Il taglio che lascia le due righe più simili
         let cut = (1..n).min_by_key(|c| (self.width(&text(0, *c), 2, 100.).max(self.width(&text(*c, n), 2, 100.)) * 10.) as i64).unwrap_or(1);
         let w = self.width(&text(0, cut), 2, 100.).max(self.width(&text(cut, n), 2, 100.));
-        (vec![(0, cut), (cut, n)], (MAX / w * 100.).clamp(40., 112.))
+        (vec![(0, cut), (cut, n)], (MAX / w * 100.).clamp(40., 112. * z))
     }
     fn run(&self, words: &[&str], font: usize, size: f32) -> Run {
         let f = &self.fonts[font];
@@ -209,12 +272,13 @@ impl<'a> Painter<'a> {
 
     /// Disegna il fotogramma del secondo `t` del brano (negativo prima dell'inizio).
     pub fn frame(&mut self, t: f64) -> &[u8] {
-        self.fill(0, 0, W, H, BG);
         let end = self.s.dur;
         // Titolo all'inizio, poi il palco, poi il voto
         let bare = self.s.lines.is_empty();
         let stage = smooth((t - self.card) / 0.5) * (1. - if self.s.score.is_some() { smooth((t - end) / 0.4) } else { 0. });
         let title = if bare { 1. - if self.s.score.is_some() { smooth((t - end) / 0.4) } else { 0. } } else { 1. - smooth((t - self.card + 0.4) / 0.4) };
+        self.background(t, title.max(if t > end { smooth((t - end) / 0.4) } else { 0. }));
+        self.px.copy_from_slice(&self.back);
         if stage > 0. {
             self.lane(t);
             if !bare {
@@ -224,23 +288,39 @@ impl<'a> Painter<'a> {
             if stage < 1. {
                 // Entrata e uscita: si mescola con lo sfondo
                 let k = (stage * 256.) as i32;
-                self.px.par_chunks_exact_mut(3).for_each(|p| for n in 0..3 { p[n] = (BG[n] as i32 + (((p[n] as i32 - BG[n] as i32) * k) >> 8)) as u8; });
+                self.px.par_iter_mut().zip(&self.back).for_each(|(p, b)| *p = (*b as i32 + (((*p as i32 - *b as i32) * k) >> 8)) as u8);
             }
         }
         if title > 0. {
             let (s, up) = (self.s, if self.s.singer.is_empty() { 0. } else { 40. });
             self.centred(&s.title, 2, 150., 400. - up, title, LIGHT);
             self.centred(&s.artist, 0, 62., 540. - up, title, SOFT);
-            if !s.singer.is_empty() {
+            if let Some([a, b]) = &s.duet {
+                self.pair(&a.0, &b.0, 1, 70., 660., title);
+            } else if !s.singer.is_empty() {
                 self.centred(&format!("Canta {}", s.singer), 1, 70., 660. - up, title, GOLD);
             }
         }
         if let Some(v) = self.s.score.filter(|_| t > end) {
             let k = smooth((t - end) / 1.6);
             let a = smooth((t - end - 0.2) / 0.4);
+            if let Some([x, y]) = self.s.duet.as_ref().filter(|d| d.iter().all(|x| x.1.is_some())) {
+                // Un voto a testa
+                for (i, (p, c)) in [(x, GOLD), (y, MINT)].into_iter().enumerate() {
+                    let mid = W as f32 * (0.27 + 0.46 * i as f32);
+                    let n = self.run(&[&format!("{}", (p.1.unwrap_or(0) as f32 * k).round())], 2, 330.);
+                    Self::stamp(&mut self.px, &n, mid - n.w as f32 / 2., 430. - n.h as f32 / 2., a, |_| c);
+                    let size = (70. * (760. / self.width(&p.0, 1, 70.).max(1.)).min(1.)).round();
+                    let n = self.run(&[&p.0], 1, size);
+                    Self::stamp(&mut self.px, &n, mid - n.w as f32 / 2., 700. - n.h as f32 / 2., a, |_| LIGHT);
+                }
+                let t = self.s.title.clone();
+                self.centred(&t, 0, 54., 880., a, SOFT);
+            } else {
             self.centred(&format!("{}", (v as f32 * k).round()), 2, 430., 430., a, GOLD);
             let w = if self.s.singer.is_empty() { self.s.title.clone() } else { format!("{}, {}", self.s.singer, self.s.title) };
             self.centred(&w, 1, 60., 770., a, LIGHT);
+            }
         }
         let dark = smooth((t + self.lead) / 0.4).min(1. - smooth((t - end - self.tail + 0.6) / 0.5));
         if dark < 1. {
@@ -248,6 +328,46 @@ impl<'a> Painter<'a> {
             self.px.par_iter_mut().for_each(|p| *p = ((*p as u32 * k) >> 8) as u8);
         }
         &self.px
+    }
+    /// Due nomi vicini, ognuno del suo colore.
+    fn pair(&mut self, a: &str, b: &str, font: usize, size: f32, y: f32, alpha: f32) {
+        let size = (size * (1600. / self.width(&format!("{a}   {b}"), font, size).max(1.)).min(1.)).round();
+        let r = self.run(&[a, "e", b], font, size);
+        let (e, z) = (r.words[1].0, r.words[2].0);
+        Self::stamp(&mut self.px, &r, (W as f32 - r.w as f32) / 2., y - r.h as f32 / 2., alpha, |x| if x < e - 2. { GOLD } else if x < z - 2. { SOFT } else { MINT });
+    }
+    /// Il verso a cui si è arrivati.
+    fn line(&self, t: f64) -> usize {
+        self.s.lines.iter().position(|x| t < x.end + 0.15).unwrap_or(self.s.lines.len().saturating_sub(1))
+    }
+    /// La webcam, se c'è: in un duetto si vede chi sta cantando, e tutti e due quando cantano insieme.
+    fn background(&mut self, t: f64, dim: f32) {
+        self.back.par_chunks_exact_mut(3).for_each(|p| p.copy_from_slice(&BG));
+        let d = 0.62 * dim;
+        if self.films.len() == 2 && !self.s.lines.is_empty() {
+            // La parte di schermo del primo: tutta, metà, niente
+            let share = |who: u8| match who { 0 => 1., 1 => 0., _ => 0.5f32 };
+            let i = self.line(t);
+            let now = share(self.s.lines[i].who);
+            let was = if i == 0 { now } else { share(self.s.lines[i - 1].who) };
+            let e = if i == 0 { 1. } else { smooth((t - self.s.lines[i - 1].end - 0.15) / 0.45) };
+            let cut = ((was + (now - was) * e) * W as f32).round() as usize;
+            for f in self.films.iter_mut() {
+                let (a, b) = if f.part == 0 { (0, cut) } else { (cut, W) };
+                if a < b {
+                    if let Some(m) = f.at(t) {
+                        show(&mut self.back, m, a, b, d);
+                    }
+                }
+            }
+        } else if let Some(m) = self.films.first_mut().and_then(|f| f.at(t)) {
+            show(&mut self.back, m, 0, W, d);
+        }
+    }
+    /// Il colore di chi canta un verso, `k` da 0 a 1 lungo la riga.
+    fn tint(&self, who: u8, k: f32) -> Rgb {
+        if self.s.duet.is_none() { return GOLD; }
+        match who { 0 => GOLD, 1 => MINT, _ => lerp(GOLD, MINT, k) }
     }
     fn head(&mut self) {
         let s = self.s;
@@ -261,7 +381,9 @@ impl<'a> Painter<'a> {
     }
     fn words(&mut self, t: f64) {
         let l = &self.s.lines;
-        let i = l.iter().position(|x| t < x.end + 0.15).unwrap_or(l.len() - 1);
+        let i = self.line(t);
+        let duet = self.s.duet.is_some();
+        let film = !self.films.is_empty();
         // Il testo scorre fino al verso nuovo
         let e = if i == 0 { 1. } else { smooth((t - l[i - 1].end - 0.15) / 0.4) };
         let cur = i as f32 - 1. + e;
@@ -269,7 +391,7 @@ impl<'a> Painter<'a> {
         let shape: Vec<(f32, f32)> = (a..b).map(|k| {
             let d = (k as f32 - cur).abs();
             let (rows, big) = &self.rows[k];
-            let small = 62f32.min(big * 0.9);
+            let small = (62. * self.zoom.max(0.75)).min(big * 0.9);
             let size = small + (big - small) * (1. - d).max(0.);
             (size, rows.len() as f32 * size * 1.14 + 30.)
         }).collect();
@@ -286,13 +408,15 @@ impl<'a> Painter<'a> {
             let d = k as f32 - cur;
             let (size, _) = shape[k - a];
             let size = (size * 2.).round() / 2.;
-            let y = EYE + at(k) - anchor;
-            let fade = ((y - 95.) / 70.).clamp(0., 1.) * ((LANE as f32 - 40. - y) / 110.).clamp(0., 1.);
+            let y = self.eye + at(k) - anchor;
+            let fade = ((y - self.roof) / 70.).clamp(0., 1.) * ((self.lane as f32 - if film { 10. } else { 40. } - y) / if film { 50. } else { 110. }).clamp(0., 1.);
             if fade <= 0. {
                 continue;
             }
             let near = (1. - d.abs()).max(0.);
-            let color = lerp(if d < 0. { PAST } else { SOFT }, LIGHT, near);
+            let who = l[k].who;
+            let rest = if d < 0. { if film { SOFT } else { PAST } } else if duet { lerp(SOFT, self.tint(who, 0.5), 0.55) } else { SOFT };
+            let color = lerp(rest, if duet { lerp(LIGHT, self.tint(who, 0.5), 0.28) } else { LIGHT }, near);
             let font = if near > 0.4 { 2 } else { 0 };
             let rows = self.rows[k].0.clone();
             for (r, (p, q)) in rows.iter().enumerate() {
@@ -308,7 +432,13 @@ impl<'a> Painter<'a> {
                     l[k].words[*p..*q].iter().zip(&run.words).filter(|(w, _)| t >= w.start).map(|(w, x)| x.0 + (x.1 - x.0) * ((t - w.start) / (w.end - w.start).max(0.05)).min(1.) as f32).last().unwrap_or(-1.)
                 };
                 let y = y + (r as f32 - 0.5 * (rows.len() as f32 - 1.)) * size * 1.14 - run.h as f32 / 2.;
-                Self::stamp(&mut self.px, run, (W as f32 - run.w as f32) / 2., y, fade, |x| if x <= cut { GOLD } else { color });
+                let (g0, g1) = (self.tint(who, 0.), self.tint(who, 1.));
+                let w = run.w as f32;
+                if film {
+                    // Un'ombra stacca le parole dall'immagine
+                    Self::stamp(&mut self.px, run, (W as f32 - w) / 2. + 2., y + 3., fade * 0.7, |_| DARK);
+                }
+                Self::stamp(&mut self.px, run, (W as f32 - w) / 2., y, fade, |x| if x <= cut { if g0 == g1 { g0 } else { lerp(g0, g1, x / w) } } else { color });
             }
         }
         // Tre luci dicono quando attaccare dopo una pausa
@@ -318,14 +448,20 @@ impl<'a> Painter<'a> {
             for k in 0..3 {
                 let on = left > (2 - k) as f64;
                 let x = W as f32 / 2. + (k as f32 - 1.) * 62.;
-                self.stroke((x, 172.), (x, 172.), 17., if on { GOLD } else { [0x4a, 0x20, 0x31] }, 1., 0);
+                let y = if film { 610. } else { 172. };
+                self.stroke((x, y), (x, y), 17., if on { GOLD } else { [0x4a, 0x20, 0x31] }, 1., 0);
             }
         }
     }
     fn lane(&mut self, t: f64) {
-        self.fill(0, LANE, W, H - LANE, DARK);
+        let lane = self.lane;
+        if self.films.is_empty() {
+            self.fill(0, lane, W, H - lane, DARK);
+        } else {
+            self.px[lane * W * 3..].par_chunks_exact_mut(3).for_each(|p| for n in 0..3 { p[n] = ((p[n] as u32 * 90 + DARK[n] as u32 * 166) >> 8) as u8; });
+        }
         let (lo, hi) = self.range;
-        let h = (H - LANE) as f32;
+        let h = (H - lane) as f32;
         let t0 = t - 2.6;
         let x = |s: f64| ((s - t0) / 9. * W as f64) as f32;
         let y = |m: f32| H as f32 - (m - lo) / (hi - lo) * h;
@@ -333,7 +469,7 @@ impl<'a> Painter<'a> {
             let k = m.rem_euclid(12);
             if ![1, 3, 6, 8, 10].contains(&k) {
                 let v = y(m as f32) as usize;
-                if v > LANE && v + 1 < H {
+                if v > lane && v + 1 < H && self.films.is_empty() {
                     self.fill(0, v, W, 1, if k == 0 { [0x54, 0x28, 0x3a] } else { [0x3b, 0x18, 0x26] });
                 }
             }
@@ -343,11 +479,13 @@ impl<'a> Painter<'a> {
         for (list, r, now, done) in [(&s.harmony, tall * 0.2, BLUE, BLUE_DONE), (&s.guide, tall * 0.5, LILAC, LILAC_DONE)] {
             for n in list.iter().filter(|n| n.end > t0 && n.start < t0 + 9.) {
                 let (a, b) = (x(n.start) + r, x(n.end) - 3. - r);
-                self.stroke((a, y(n.midi)), (b.max(a), y(n.midi)), r, if t > n.end { done } else { now }, 1., LANE);
+                self.stroke((a, y(n.midi)), (b.max(a), y(n.midi)), r, if t > n.end { done } else { now }, 1., lane);
             }
         }
-        let mut dot = None;
-        if let Some(c) = &s.sung {
+        let mut dots = vec![];
+        for (c, ink) in [(&s.sung2, MINT), (&s.sung, GOLD)] {
+            let Some(c) = c else { continue };
+            let mut dot = None;
             let (a, b) = ((t0.max(0.) / STEP) as usize, ((t.max(0.) / STEP) as usize).min(c.midi.len()));
             let mut old: Option<(f32, f32, f32)> = None;
             for i in a..b {
@@ -355,19 +493,20 @@ impl<'a> Painter<'a> {
                 old = if m > 0. {
                     let p = (x(i as f64 * STEP), y(m + self.up), m);
                     if let Some(o) = old.filter(|o| (o.2 - m).abs() < 4.) {
-                        self.stroke((o.0, o.1), (p.0, p.1), 3., GOLD, 1., LANE);
+                        self.stroke((o.0, o.1), (p.0, p.1), 3., ink, 1., lane);
                     }
                     if i + 4 >= b { dot = Some(p.1); }
                     Some(p)
                 } else { None };
             }
+            dots.extend(dot.map(|d| (d, ink)));
         }
         let head = x(t);
-        self.fill(head as usize - 1, LANE, 3, H - LANE, LIGHT);
-        if let Some(v) = dot {
-            let v = v.clamp(LANE as f32 + 14., H as f32 - 14.);
-            self.stroke((head, v), (head, v), 15., DARK, 1., LANE);
-            self.stroke((head, v), (head, v), 12., GOLD, 1., LANE);
+        self.fill(head as usize - 1, lane, 3, H - lane, LIGHT);
+        for (v, ink) in dots {
+            let v = v.clamp(lane as f32 + 14., H as f32 - 14.);
+            self.stroke((head, v), (head, v), 15., DARK, 1., lane);
+            self.stroke((head, v), (head, v), 12., ink, 1., lane);
         }
     }
 }
@@ -406,7 +545,7 @@ impl YUVSource for &Yuv {
 }
 
 /// Scrive il video. `audio`: il suono del brano, senza titolo e coda.
-pub fn export(path: &Path, s: &Scene, audio: &Stereo, p: Prog) -> Res<()> {
+pub fn export(path: &Path, s: &mut Scene, audio: &Stereo, p: Prog) -> Res<()> {
     let tmp = path.with_extension("mp4.parziale");
     let r = write(&tmp, s, audio, p).and_then(|_| std::fs::rename(&tmp, path).ctx("Il video non si salva"));
     if r.is_err() {
@@ -414,9 +553,10 @@ pub fn export(path: &Path, s: &Scene, audio: &Stereo, p: Prog) -> Res<()> {
     }
     r
 }
-fn write(path: &Path, s: &Scene, audio: &Stereo, p: Prog) -> Res<()> {
+fn write(path: &Path, s: &mut Scene, audio: &Stereo, p: Prog) -> Res<()> {
     let bad = |e: &dyn std::fmt::Display| format!("Il video non si scrive: {e}");
-    let mut paint = Painter::new(s)?;
+    let films = std::mem::take(&mut s.films);
+    let mut paint = Painter::new(s, films)?;
     let total = ((paint.lead + s.dur + paint.tail) * FPS as f64).ceil() as usize;
     // Il decodificatore AAC restituisce il suono 1024 campioni dopo: si parte altrettanto prima
     p(0., "Preparo l'audio del video")?;
@@ -508,7 +648,7 @@ mod tests {
         let line = |a: f64, t: &str| {
             let w: Vec<&str> = t.split(' ').collect();
             let d = 2. / w.len() as f64;
-            Line { start: a, end: a + 2., words: w.iter().enumerate().map(|(i, x)| Word { start: a + i as f64 * d, end: a + (i + 1) as f64 * d, text: x.to_string() }).collect() }
+            Line { start: a, end: a + 2., words: w.iter().enumerate().map(|(i, x)| Word { start: a + i as f64 * d, end: a + (i + 1) as f64 * d, text: x.to_string() }).collect(), ..Default::default() }
         };
         Scene {
             title: "Prova".into(), artist: "Nessuno".into(), singer: "Anna".into(),
@@ -519,7 +659,7 @@ mod tests {
     #[test]
     fn disegna_testo_e_note() {
         let s = scene();
-        let mut p = Painter::new(&s).unwrap();
+        let mut p = Painter::new(&s, vec![]).unwrap();
         assert_eq!((p.rows[0].0.len(), p.rows[1].0.len()), (1, 2));
         assert!(p.rows.iter().all(|r| r.1 >= 40.));
         let gold = |f: &[u8]| f[..LANE * W * 3].chunks_exact(3).filter(|c| *c == GOLD).count();
@@ -527,6 +667,29 @@ mod tests {
         let v: Vec<usize> = [1.05, 1.6, 2.2, 2.95].iter().map(|t| gold(p.frame(*t))).collect();
         assert!(v.windows(2).all(|w| w[0] < w[1]), "{v:?}");
         for t in [-9., -p.lead, 0., 4., 7., 9., 14., 99.] {
+            p.frame(t);
+        }
+    }
+    #[test]
+    fn duetto_con_la_webcam() {
+        let d = tempfile::tempdir().unwrap();
+        let film = |part: u8| {
+            let f = d.path().join(format!("{part}.cam"));
+            crate::engine::cam::tests::fake(&f, 0., 270);
+            Film { part, reels: [(1, Reel::open(&f).unwrap())].into(), shots: vec![crate::engine::project::Shot { file: 1, from: 0., to: 9. }], late: 0. }
+        };
+        let mut s = scene();
+        (s.lines[1].who, s.lines[2].who) = (1, 2);
+        s.duet = Some([("Anna".into(), Some(80)), ("Marco".into(), Some(70))]);
+        let mut p = Painter::new(&s, vec![film(0), film(1)]).unwrap();
+        let count = |f: &[u8], c: Rgb| f[..(H - 150) * W * 3].chunks_exact(3).filter(|x| *x == c).count();
+        // Il primo canta in oro, il secondo in menta; dietro c'è la webcam e non lo sfondo
+        let a = p.frame(2.5).to_vec();
+        assert!(count(&a, GOLD) > 500 && count(&a, MINT) == 0);
+        let b = p.frame(5.).to_vec();
+        assert!(count(&b, MINT) > 500 && count(&b, GOLD) == 0);
+        assert!(count(&b, BG) < 100, "{}", count(&b, BG));
+        for t in [-p.lead, 6.5, 8., 11., 20.] {
             p.frame(t);
         }
     }

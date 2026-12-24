@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="Casual Singer Studio" width="100%"></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/versione-0.9.1-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
+  <img src="https://img.shields.io/badge/versione-1.0.0-f0483e?style=for-the-badge&labelColor=260d18" alt="Versione 0.5.2">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Windows 10 e 11">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-7d5c8f?style=for-the-badge&labelColor=260d18&logo=rust&logoColor=white" alt="Rust e Tauri 2">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licenza-MIT-7d5c8f?style=for-the-badge&labelColor=260d18" alt="Licenza MIT"></a>
@@ -28,6 +28,10 @@ Scegli una canzone, il programma toglie il cantante, tu canti in cuffia. Quando 
 <td><img src="docs/schermate/03-cori.jpg" alt="Cori"><p align="center"><sub><b>Cori</b>: sette voci dentro la tonalità</sub></p></td>
 <td><img src="docs/schermate/04-mix.jpg" alt="Mix"><p align="center"><sub><b>Mix</b>: sposti ogni voce sul palco, oppure premi «Fai tu, IA»</sub></p></td>
 </tr>
+<tr>
+<td><img src="docs/schermate/07-duetto.jpg" alt="Duetto con gli accordi"><p align="center"><sub><b>Duetto</b>: ogni riga ha il colore di chi la canta, con gli accordi sopra le parole</sub></p></td>
+<td><img src="docs/schermate/08-progressi.jpg" alt="I progressi"><p align="center"><sub><b>Progressi</b>: i voti nel tempo e le note che riescono meglio</sub></p></td>
+</tr>
 </table>
 
 Le canzoni nelle immagini sono inventate.
@@ -52,18 +56,22 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 - **Controcanto dal MIDI**: la linea per vocoder e armonizzatore (canale 5) cantata con la tua voce.
 - **Da un link**, con un componente facoltativo basato su yt-dlp.
 - Tonalità, accordatura e battiti al minuto riconosciuti da soli.
+- **Accordi** sopra le parole, nella tonalità scelta. Si ricavano dalla base o dalle note del MIDI e si correggono a mano.
 - Testo trascritto a tempo con Whisper large-v3 turbo, incollato e allineato, o importato da LRC.
 
 ### Registrazione
 - Volumi separati per base, cantante originale, propria voce e cori.
 - Sincronia calcolata dagli istanti reali in cui l'audio esce e rientra, più il ritardo misurato dell'apparecchio.
 - Riprese illimitate. Si può ripartire da qualsiasi punto e unire le frasi cantate meglio.
+- **Duetto**: ogni riga a uno dei due, o a tutti e due. Ognuno registra quando vuole ascoltando l'altro, con un voto a testa.
+- **Webcam**: ti filma mentre canti, solo se la accendi. Le immagini restano sul computer e finiscono nel video karaoke.
 - **Controcanto cantato da te**: una seconda voce sopra la prima, seguendo la linea del MIDI, una terza o una sesta.
 - **Testo sulla TV**: testo, melodia e voto a schermo intero su un secondo schermo.
 - **Serata**: coda delle canzoni, più cantanti e classifica.
 - **Video karaoke** in MP4, con la voce o con la sola base.
 - **Una sola frase da rifare**: rincorsa, si ricanta il tratto, il resto della ripresa non cambia.
 - **Allenamento** sulle frasi riuscite peggio: girano da sole, anche rallentate senza cambiare tonalità, con un voto a ogni giro.
+- **I tuoi progressi**: i voti nel tempo, le note più difficili, fin dove arriva la voce.
 - **Tonalità su misura**: misurata l'estensione della voce, consiglia di quanto spostare la base di ogni canzone.
 - Punteggio da 0 a 100 su intonazione, tempo e note cantate. Cantare un'ottava sopra o sotto vale uguale.
 
@@ -71,6 +79,7 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 - Intonazione sulla melodia dell'originale, sulla scala o sui semitoni, da naturale a effetto robot.
 - Rumore di fondo ridotto con una rete neurale; eco della stanza asciugata in pochi secondi dal processore, senza modelli da scaricare.
 - Equilibrio avvicinato a quello della voce originale, dinamica, sibilanti, riverbero, eco a tempo.
+- **Stili pronti** (Intima, Ballata, Radio, Dal vivo, Anni 80, Telefono), anche diversi nei ritornelli.
 - Modello della propria voce (RVC) da 5-10 minuti di registrazioni.
 
 ### Master
@@ -89,6 +98,7 @@ Tasti: barra spaziatrice ascolta e ferma, `R` registra, `Home` torna all'inizio,
 
 ## Limiti noti
 
+- Gli accordi sono maggiori, minori e di settima. Negli arrangiamenti molto pieni qualcuno può essere sbagliato: *Correggi* serve a quello.
 - La trascrizione dà i tempi delle righe; dentro la riga le parole si distribuiscono secondo le sillabe e le parti cantate, quindi sono approssimate.
 - Su canzoni con la voce molto effettata o molti cori la melodia ricavata può contenere errori: in quel caso segui la *Tonalità*.
 - Il modello della voce si addestra con [Applio](https://github.com/IAHispano/Applio), che si scarica a parte.

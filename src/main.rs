@@ -21,6 +21,18 @@ async fn call(s: S<'_>, cmd: String, args: Value) -> Res<Value> {
 async fn tokio_blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("Errore interno: {e}"))?
 }
+/// Le immagini della webcam arrivano a blocchi, così come sono.
+#[tauri::command]
+fn film(s: S<'_>, request: tauri::ipc::Request<'_>) -> Res<()> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => s.film(b),
+        // Se il canale veloce non è disponibile i byte arrivano come elenco di numeri
+        tauri::ipc::InvokeBody::Json(v) => {
+            let b: Option<Vec<u8>> = v.as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect());
+            s.film(&b.ok_or("Immagini non valide.")?)
+        }
+    }
+}
 /// Mostra un file o una cartella in Esplora risorse.
 #[tauri::command]
 fn show(path: String) -> Res<()> {
@@ -135,7 +147,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![call, show, update_install, tv])
+        .invoke_handler(tauri::generate_handler![call, film, show, update_install, tv])
         .run(tauri::generate_context!());
     if let Err(e) = r {
         eprintln!("Casual Singer Studio non si avvia: {e}");

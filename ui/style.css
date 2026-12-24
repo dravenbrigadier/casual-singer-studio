@@ -7,7 +7,7 @@
 :root{
   --sipario:#260d18; --buio:#1c0811; --velluto:#371524; --velluto-c:#4a2031; --orlo:#5a2a3d;
   --luce:#fff3e8; --cipria:#e9cdd2; --tenue:#d0a9b4; --lontano:#9a6675;
-  --oro:#ffc65c; --rosso:#f0483e; --glicine:#b98fd6; --notte:#7d8fd0; --rosa:#ff9d8f;
+  --oro:#ffc65c; --rosso:#f0483e; --glicine:#b98fd6; --notte:#7d8fd0; --rosa:#ff9d8f; --menta:#5ee3ba;
 }
 *{box-sizing:border-box;margin:0}
 html,body{height:100%}
@@ -240,7 +240,7 @@ input[type=range]:disabled{opacity:.4;cursor:not-allowed}
 #banco{background:var(--sipario);display:grid;align-items:center;padding:0 28px;gap:24px;z-index:2}
 body[data-p=registra] #banco{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);height:134px}
 body:not([data-p=registra]) #banco{grid-template-columns:auto minmax(0,1fr) auto;height:96px;background:var(--buio)}
-body:not([data-song]) #banco,body:is([data-p=canzoni],[data-p=modelli],[data-p=opzioni],[data-p=serata]):not(.suona) #banco{display:none}
+body:not([data-song]) #banco,body:is([data-p=canzoni],[data-p=modelli],[data-p=opzioni],[data-p=serata],[data-p=progressi]):not(.suona) #banco{display:none}
 body[data-p=registra] #livelli,body:not([data-p=registra]) :is(#ritorno,#b-rec){display:none}
 body:not([data-p=registra]) #trasporto{order:-1}
 #linea{display:flex;align-items:center;gap:18px;min-width:0}
@@ -291,3 +291,50 @@ dialog label.c{display:grid;gap:6px;font-weight:500}
 @media (max-width:1260px){#testa{grid-template-columns:minmax(150px,1fr) auto auto auto}#nav button{padding:0 12px}#dx button{padding:0 9px}.due{grid-template-columns:minmax(0,1fr) 310px;gap:24px}.mix{grid-template-columns:minmax(0,1fr) 390px;gap:24px}#ritorno .corsoio{grid-template-columns:146px 1fr 56px;gap:10px}.canta.esiti{grid-template-columns:minmax(0,1fr) 260px}}
 @media (max-height:780px){body[data-p=registra] #banco{height:112px}#trasporto #b-rec{width:74px;height:74px}.voto .n{font-size:68px}.mix .colonna{justify-content:flex-start}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* ── accordi, duetto, stili, webcam, progressi ── */
+.w0{--canta:var(--oro)}.w1{--canta:var(--menta)}
+.righe li[class*=w]:not(.ora):not(.fatta){color:color-mix(in srgb,var(--canta,var(--cipria)) 52%,var(--tenue))}
+.righe li.ora .p{background-image:linear-gradient(90deg,var(--canta,var(--oro)) calc(var(--f,0)*100%),var(--luce) calc(var(--f,0)*100%))}
+.righe li.w1.ora .p,.righe li.w2.ora .p{background-image:linear-gradient(90deg,var(--canta) calc(var(--f,0)*100%),color-mix(in srgb,var(--canta) 26%,var(--luce)) calc(var(--f,0)*100%))}
+.con-accordi li{padding-top:30px}.con-accordi li.ora{padding-top:42px}
+.p[data-a]{position:relative}
+.p[data-a]::before{content:attr(data-a);position:absolute;left:0;bottom:calc(100% - .2em);font:700 17px/1.2 Insegna;letter-spacing:0;color:var(--cipria);-webkit-text-fill-color:var(--cipria);white-space:nowrap}
+.fatta .p[data-a]::before{color:var(--lontano);-webkit-text-fill-color:var(--lontano)}
+.ora .p[data-a]::before{font-size:23px;color:var(--rosa);-webkit-text-fill-color:var(--rosa);bottom:calc(100% - .12em)}
+.testi.accordi div{grid-template-columns:64px 1fr 1.4fr auto}
+.nomi{display:grid;grid-template-columns:1fr 1fr;gap:16px}.nomi label{color:var(--canta)}
+.testi.parti div[data-i]{grid-template-columns:minmax(0,1fr) auto;min-height:44px;padding-left:14px;border-left:4px solid var(--oro);border-radius:3px}
+.testi.parti div[data-w="1"]{border-color:var(--menta)}.testi.parti div[data-w="2"]{border-image:linear-gradient(var(--oro),var(--menta)) 1}
+.testi.parti .scelta{display:flex}.testi.parti button[data-k="1"][aria-pressed=true],.chi .w1[aria-pressed=true]{background:var(--menta)}.testi.parti button[data-k="2"][aria-pressed=true]{background:var(--luce)}
+.testi.parti span,.testi.rit span{overflow:hidden;text-overflow:ellipsis}
+.testi.rit{gap:12px}
+.pillole strong.w1{color:var(--menta)}
+.voti-duo{display:grid;grid-template-columns:1fr 1fr;gap:12px}.voti-duo b{display:block;font:800 64px/.95 Insegna;letter-spacing:-.04em;color:var(--canta)}.voti-duo span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.voto h2{font-size:17px;margin-bottom:6px}
+.ripresa .film{fill:var(--tenue);flex:none}
+.scelta.stili{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.scelta.stili button{padding:4px 6px}
+.campo.rit{grid-template-columns:auto minmax(0,1fr);font-weight:500}
+.gruppo summary{cursor:pointer;color:var(--cipria);min-height:32px;margin-bottom:6px}.gruppo details[open]{display:grid;gap:12px}
+.gruppo details .pots{margin-top:14px}
+.specchio{position:absolute;left:28px;bottom:14px;width:clamp(180px,17vw,264px);border-radius:18px;overflow:hidden;background:var(--buio);box-shadow:0 10px 30px #0008;z-index:2}
+.leggio{position:relative}
+.specchio video{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;transform:scaleX(-1)}
+.specchio button{position:absolute;top:6px;right:6px;height:30px;min-width:30px;border-radius:15px;background:#1c0811b8;opacity:0;transition:opacity .12s}.specchio:hover button,.specchio button:focus-visible{opacity:1}
+.specchio .altra{right:auto;left:6px;padding:0 12px;font-size:14px}
+.progressi{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:34px;padding:16px 0 30px;min-height:100%}
+.progressi .cima{display:flex;align-items:center;gap:16px}.progressi h1{font-size:44px;font-weight:800;letter-spacing:-.02em;flex:1}
+.progressi h2{font-size:23px;margin-bottom:12px}.progressi section{display:grid;gap:8px}.progressi .intro{margin-top:-18px;font-size:18px}
+.progressi>.link{align-self:start}
+.telaio{position:relative}.telaio svg{display:block;width:100%;overflow:visible}
+.telaio path{stroke:var(--velluto-c);fill:none}.telaio text{font:400 14px Testo;fill:var(--tenue);font-variant-numeric:tabular-nums}
+.voti-t polyline{fill:none;stroke:var(--oro);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.voti-t circle{fill:var(--oro);stroke:var(--sipario);stroke-width:2}.voti-t rect,.tasti .presa{fill:#0000}
+.voti-t .su circle{fill:var(--luce);r:7px}
+.tasti text{text-anchor:middle}.tasti .v{fill:var(--cipria)}
+.tasti .col{fill:var(--oro)}.tasti .poco{fill:var(--orlo)}.tasti .su .col{fill:var(--luce)}
+.tasto-p{fill:var(--cipria)}.tasto-p.nero{fill:var(--orlo)}
+.cartellino{position:absolute;pointer-events:none;background:var(--luce);color:var(--sipario);padding:9px 14px;border-radius:12px;white-space:nowrap;z-index:3;box-shadow:0 8px 24px #0009}.cartellino b{font:800 18px Insegna}.cartellino span{color:#6d3448}
+.progressi table{border-collapse:collapse;width:100%}.progressi th{font-weight:500;color:var(--tenue);text-align:right;padding:6px 10px}.progressi td{padding:11px 10px;border-top:1px solid var(--velluto-c);text-align:right;font-variant-numeric:tabular-nums}.progressi :is(th,td):first-child{text-align:left;padding-left:0}.progressi td b{color:var(--oro);font:800 20px Insegna}
+#altro-menu{position:fixed;z-index:8;background:var(--luce);border-radius:18px;padding:8px;display:grid;box-shadow:0 14px 40px #000b;min-width:190px}
+#altro-menu button{min-height:40px;padding:4px 16px;border-radius:12px;text-align:left;font-weight:600;color:var(--sipario)}#altro-menu button:hover,#altro-menu button:focus-visible{background:#260d1818;outline:0}#altro-menu .si::after{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--rosso);margin-left:10px;vertical-align:2px}

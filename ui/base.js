@@ -10,6 +10,7 @@ const Api=T?{
   open:(title,name,ext)=>T.dialog.open({title,multiple:false,filters:ext?[{name,extensions:ext}]:undefined}),
   folder:title=>T.dialog.open({title,directory:true}),
   save:(title,defaultPath,filters)=>T.dialog.save({title,defaultPath,filters}),
+  film:b=>T.core.invoke('film',b),
   show:path=>T.core.invoke('show',{path}),
   update:()=>T.core.invoke('update_install'),
   tv:(what,i)=>T.core.invoke('tv',{what,i:i??-1}),
@@ -18,6 +19,7 @@ const Api=T?{
   // Nel browser, con il banco di prova
   call:async(cmd,args)=>{const r=await(await fetch('/call',{method:'POST',body:JSON.stringify({cmd,args:args||{}})})).json();if('error'in r)throw r.error;return r.ok},
   listen:async f=>{new EventSource('/events').onmessage=e=>f(...JSON.parse(e.data))},
+  film:async b=>{const r=await(await fetch('/film',{method:'POST',body:b})).json();if('error'in r)throw r.error},
   open:async t=>prompt(t),folder:async t=>prompt(t),save:async(t,d)=>prompt(t,d),show:async()=>{},update:async()=>{},
   tv:async w=>{if(w==='schermi')return[{w:1920,h:1080,qui:true},{w:3840,h:2160}];if(w==='apri')Api.t=window.open('tv.html');else{Api.t?.close();call('tv',{chiusa:true})}},
   win:{minimize(){},toggleMaximize(){},close(){}},

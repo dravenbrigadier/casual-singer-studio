@@ -30,17 +30,35 @@ P.fila=()=>{
   if(S.allena){const a=S.allena;return `${testo(f.testo)}<div class="scelta stretto" role="group" aria-label="Velocità">${[60,75,90,100].map(v=>`<button data-vel="${v}" aria-pressed="${a.speed===v}">${v}%</button>`).join('')}</div>${breve}${ripresa()?'<button class="tasto piccolo" data-e="rifai">Rifai questa frase</button>':''}<strong data-dice></strong><button class="tasto piccolo oro spinta" data-e="basta">Fine</button>`}
   if(f)return `${testo(f.testo)}<button class="tasto piccolo" data-e="allena">Allenati</button>${ripresa()?'<button class="tasto piccolo" data-e="rifai">Rifai questa frase</button>':''}${breve}${x}`;
   const t=S.v.fit,r=S.set.s.range;
-  const gara=P.filaSerata();
-  return `${gara}${s.lyrics.length&&!gara?'<button class="tasto piccolo" data-act="testo">Testo</button>':''}${orig}
-    ${s.guide&&!gara&&(t||!r)?`<button class="tasto piccolo ${t&&t.up!==s.transpose?'oro':''}" data-act="tonalita">${!t?'Trova la tua tonalità':t.up===s.transpose?'Tonalità':`Per la tua voce: ${semi(t.up-s.transpose)}`}</button>`:''}
+  const gara=P.filaSerata(),d=s.duet,acc=store.get('accordi',false),cam=`<button class="tasto piccolo" data-act="webcam" aria-pressed="${!!S.cam}" title="Filmati mentre canti, per il video karaoke">Webcam</button>`,ac=`<button class="tasto piccolo" data-act="accordi" aria-pressed="${acc}">Accordi</button>${acc&&S.v.chords?.length?'<button class="link" data-act="correggi">Correggi</button>':''}`;
+  if(d&&S.rec)return P.filaDuetto();
+  return `${gara}${d?P.filaDuetto():''}${s.lyrics.length&&!gara?'<button class="tasto piccolo" data-act="testo">Testo</button>':''}${orig}${s.lyrics.length&&!gara&&!d?'<button class="tasto piccolo" data-act="duetto">Duetto</button>':''}${ac}
+    ${s.guide&&!gara&&!d&&(t||!r)?`<button class="tasto piccolo ${t&&t.up!==s.transpose?'oro':''}" data-act="tonalita">${!t?'Trova la tua tonalità':t.up===s.transpose?'Tonalità':`Per la tua voce: ${semi(t.up-s.transpose)}`}</button>`:''}
     ${s.midi&&!gara?'<button class="tasto piccolo" data-act="midi" title="Melodia, controcanto e velocità">MIDI</button>':''}
     ${s.takes.length?'':'<button class="tasto piccolo" data-go="mix" title="Togli l\'eco, pulizia, intonazione: decidi prima di cantare">Scegli la lavorazione</button>'}
-    <button class="tasto piccolo" data-act="cuffia">Cuffia e microfono</button>
+    ${cam}<button class="tasto piccolo" data-act="cuffia">Cuffia e microfono</button>
     <button class="tasto piccolo" data-act="tv" aria-pressed="${!!S.tv}" title="Testo e melodia a schermo intero su un altro schermo">TV</button>
     <div class="legenda">${S.v.guideNotes.length?`<span><i style="background:${TINTE.melodia}"></i>Melodia</span>`:''}${S.v.lines.length?`<span><i style="background:${TINTE.contro};height:5px"></i>Controcanto</span>`:''}<span><i style="background:${TINTE.voce};height:4px"></i>La tua voce</span></div>`;
 };
-function fila(){const p=$('.pillole');if(!p)return;p.innerHTML=P.fila();p.classList.toggle('scelta-frase',!!(S.frase||S.rifai||S.fatta||due()));dice();ritardo();
+function fila(){const p=$('.pillole');if(!p)return;p.innerHTML=P.fila();p.classList.toggle('scelta-frase',!!(S.frase||S.rifai||S.fatta||due()));dice();ritardo();stringi();
   const f=S.rifai||S.fatta||S.frase,a=f&&f.from,b=f&&f.to;$$('.righe li').forEach((e,i)=>{const l=song().lyrics[i];e.classList.toggle('scelta-r',!!f&&(f.riga!=null?f.riga===i:l.end>a+.3&&l.start<b-.3))})}
+/** I tasti che non ci stanno vanno nel menù «Altro», prima quelli che servono di meno. */
+const MENO=['[data-act=midi]','[data-act=testo]','[data-act=correggi]','[data-act=duetto]','[data-go=mix]','[data-act=tonalita]:not(.oro)','[data-act=tonalita]','[data-act=tv]','[data-orig]'];
+function stringi(){
+  const p=$('.pillole');if(!p||p.classList.contains('scelta-frase'))return;
+  $('.altro',p)?.remove();const tutti=[...p.children].filter(x=>!x.classList.contains('legenda'));tutti.forEach(x=>x.hidden=false);
+  const cima=tutti[0]?.offsetTop,ultimo=()=>[...p.children].filter(x=>!x.hidden&&!x.classList.contains('legenda')).pop(),fuori=()=>ultimo()&&ultimo().offsetTop>cima+8;
+  if(!fuori())return;
+  const b=document.createElement('button');b.className='tasto piccolo altro';b.textContent='Altro';b.setAttribute('aria-haspopup','menu');p.insertBefore(b,$('.legenda',p));const via=[];
+  for(const q of MENO){if(!fuori())break;const x=$(q,p);if(x&&!x.hidden){x.hidden=true;via.push(x)}}
+  // Nel menù stanno nello stesso ordine della fila
+  via.sort((a,z)=>tutti.indexOf(a)-tutti.indexOf(z));
+  b.onclick=e=>{e.stopPropagation();const c=$('#altro-menu');if(c)return c.remove();const m=document.createElement('div');m.id='altro-menu';m.setAttribute('role','menu');
+    via.forEach(x=>{const k=document.createElement('button');k.setAttribute('role','menuitem');k.textContent=x.dataset.act==='correggi'?'Correggi gli accordi':x.textContent;if(x.getAttribute('aria-pressed')==='true')k.className='si';k.onclick=()=>{m.remove();x.click()};m.append(k)});
+    document.body.append(m);const r=b.getBoundingClientRect();m.style.left=Math.min(innerWidth-m.offsetWidth-12,r.left)+'px';m.style.top=r.top-m.offsetHeight-8+'px';m.firstChild.focus();
+    const chiudi=v=>{if(v.type==='keydown'&&v.key!=='Escape')return;if(v.type==='pointerdown'&&m.contains(v.target))return;if(v.type==='keydown')v.stopPropagation();m.remove();removeEventListener('pointerdown',chiudi,true);removeEventListener('keydown',chiudi,true)};
+    addEventListener('pointerdown',chiudi,true);addEventListener('keydown',chiudi,true)};
+}
 /** Le scritte che cambiano mentre la musica va. */
 function dice(){
   const e=$('.pillole [data-dice]');if(!e)return;let t='';
@@ -84,12 +102,12 @@ async function rifai(){
   await lascia();
   await prova(async()=>{
     S.live=[];ritorno();await call('fader',{i:1,db:S.orig??-60});
-    const r=await call('redo',{from:f.from,to:f.to});
+    if(S.cam)await prova(gira);const r=await call('redo',{from:f.from,to:f.to});
     S.da=f.from;S.pos=r.at;S.at=performance.now();S.rifai={from:f.from,to:f.to,testo:f.testo,riga:f.riga};S.rec=true;tasti();fila();
   });
 }
 /** Ferma senza toccare la ripresa. */
-async function lasciaStare(){const f=S.rifai;if(!f)return;S.rec=false;S.rifai=null;S.frase=f;S.live=[];tasti();await prova(()=>call('rec_drop'));fila();cerca(f.from)}
+async function lasciaStare(){const f=S.rifai;if(!f)return;S.rec=false;S.rifai=null;S.frase=f;S.live=[];tasti();await taglia();await prova(()=>call('rec_drop'));fila();cerca(f.from)}
 /** La frase nuova è al suo posto: si riascolta subito, con un po' di quello che c'è prima. */
 function rifatta(d,f){S.fatta={...f,...d};S.frase=null;S.live=[];disegna();risenti()}
 async function risenti(){const f=S.fatta;cerca(Math.max(0,f.from-2));if(!S.play)play()}

@@ -27,6 +27,8 @@ Songs shown in the pictures are invented.
 - **Party mode**: a queue of songs, several singers and a ranking.
 - **Karaoke video** (MP4, Full HD), with your voice or the backing track only.
 - **Practice** the weakest phrases on a loop, slowed down at the same pitch, with a mark for every lap. **Redo a single phrase** without touching the rest of the take.
+- **Duets**: every line goes to one singer or both; each records whenever they like while hearing the other, and gets their own mark.
+- **Chords** above the words, following the chosen key. **Webcam** footage of you singing in the karaoke video. **Voice styles**, even different ones for the chorus. **Progress** over time, note by note.
 - **Your key**: once it knows your range, it suggests how far to move each backing track.
 - **Tuning** to the original melody, the key or the nearest semitone, keeping timbre and vibrato. Every note can be moved by hand.
 - **Harmonies**: seven extra voices inside the key.

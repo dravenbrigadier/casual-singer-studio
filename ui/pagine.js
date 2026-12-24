@@ -7,7 +7,7 @@ const P={};
 P.canzoni={
   html(){
     const n=S.songs.length;
-    return `<div class="pagina scorre"><div class="scaletta">${n?'<div class="cima"><h1>La tua scaletta</h1><button class="tasto" data-act="link">Da un link</button><button class="tasto primo" data-act="nuova">Nuova canzone</button></div>':''}
+    return `<div class="pagina scorre"><div class="scaletta">${n?'<div class="cima"><h1>La tua scaletta</h1><button class="tasto" data-act="progressi">I tuoi progressi</button><button class="tasto" data-act="link">Da un link</button><button class="tasto primo" data-act="nuova">Nuova canzone</button></div>':''}
     ${n?S.songs.map(s=>{const t=s.takes.filter(t=>t.score).sort((a,b)=>b.score.total-a.score.total)[0];return `<div class="brano" role="button" tabindex="0" data-song="${esc(s.id)}">
       <div style="min-width:0"><b>${esc(s.title)}</b><small>${esc(s.artist||(s.midi?'Karaoke MIDI':s.guide?'':'Base già pronta'))}</small></div>
       <span>${mmss(s.dur)}</span><span>${s.takes.length===1?'1 ripresa':s.takes.length?s.takes.length+' riprese':'da cantare'}</span><span class="punti" ${t?'title="Il punteggio migliore"':''}>${t?t.score.total:''}</span>
@@ -16,7 +16,7 @@ P.canzoni={
     </div></div>`;
   },
   lega(r){
-    r.onclick=e=>{const m=e.target.closest('[data-menu]'),s=e.target.closest('[data-song]'),q=e.target.closest('[data-coda]');if(q)metti(q.dataset.coda);else if(m)menuCanzone(m.dataset.menu);else if(s)apri(s.dataset.song)};
+    r.onclick=e=>{const m=e.target.closest('[data-menu]'),s=e.target.closest('.brano'),q=e.target.closest('[data-coda]');if(q)metti(q.dataset.coda);else if(m)menuCanzone(m.dataset.menu);else if(s)apri(s.dataset.song)};
     r.onkeydown=e=>{if(e.key==='Enter'&&e.target.dataset.song)apri(e.target.dataset.song)};
   }
 };
@@ -92,11 +92,11 @@ const serve=f=>{const ids=serveId({mode:f.mode.value,high:f.high.checked,choirs:
 // ───────────────────────── Canta ─────────────────────────
 P.registra={
   html(){
-    const s=song(),l=s.lyrics,ia=s.guide&&!s.midi;
+    const s=song(),l=s.lyrics,ia=s.guide&&!s.midi,ac=suParole(l,accordi());
     return `<div class="canta ${s.takes.length?'esiti':''}">
-      <section class="leggio" aria-label="Testo">${l.length?`<div class="righe"><ol>${l.map((x,i)=>`<li data-l="${i}">${x.words.map(w=>`<span class="p">${esc(w.text)}</span>`).join(' ')}</li>`).join('')}</ol></div>`
+      <section class="leggio" aria-label="Testo">${l.length?`<div class="righe ${ac.size?'con-accordi':''}"><ol>${righeTesto(l,ac,!!s.duet)}</ol></div>`
         :`<div class="vuoto"><h2>Manca il testo</h2><p>${ia?'L\'IA può scrivere le parole ascoltando la canzone, oppure puoi incollarle tu.':'Incolla il testo o importa un file LRC: scorrerà qui a tempo.'}</p><div class="riga">${ia?'<button class="tasto primo" data-act="trascrivi">Trascrivi il testo</button>':''}<button class="tasto" data-act="testo">Aggiungi il testo</button></div></div>`}</section>
-      ${s.takes.length?`<aside class="esito scorre">${P.voto()}${P.ripasso()}${P.riprese()}</aside>`:''}
+      ${s.takes.length?`<aside class="esito scorre">${s.duet?P.votoDuo():''}${P.voto()}${P.ripasso()}${P.riprese()}</aside>`:''}
       <div class="pillole ${S.frase||S.rifai||S.fatta||due()?'scelta-frase':''}">${P.fila()}</div>
       <div class="corsia"><canvas aria-label="Melodia da seguire e la tua voce"></canvas></div></div>`;
   },
@@ -104,20 +104,22 @@ P.registra={
     this.c=new Carta($('.corsia canvas',r));[this.c.lo,this.c.hi]=this.c.estremi(S.v,due()?[...S.v.guideNotes,...due().notes]:[...S.v.guideNotes,...S.v.lines.flat()]);
     this.ol=$('.righe ol',r);this.now=-2;
     if(this.ol)this.ol.onclick=e=>{const l=e.target.closest('li');if(l&&!S.rec){const i=+l.dataset.l;scegli(fraseRiga(i),false).then(()=>cerca(song().lyrics[i].start-.4))}};
-    P.legaFila(r);P.legaDue(r);P.legaRiprese(r);fila();this.passo(S.pos);
+    P.legaFila(r);P.legaDue(r);P.legaRiprese(r);specchio();fila();document.fonts.ready.then(()=>S.page==='registra'&&stringi());this.passo(S.pos);
   },
   passo(pos){
-    const c=this.c;if(!c)return;c.span=9;c.t0=pos-2.6;c.fondo(true);dice();
+    const c=this.c;if(!c)return;c.span=9;c.t0=pos-2.6;c.cima=accordi().length?c.px*2.5:0;c.fondo(true);dice();
     const f=S.rifai||S.fatta||S.frase;if(f)c.tratto(f.from,f.to);
-    const alta=Math.min(20,Math.max(9,c.h/(c.hi-c.lo)*.95));
+    const alta=Math.min(20,Math.max(9,(c.h-c.cima)/(c.hi-c.lo)*.95));
     const d=due();if(d)P.passoDue(c,pos,alta);
     else{S.v.lines.flat().forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.controFatto:TINTE.contro,alta*.38)});
-    S.v.guideNotes.forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.melodiaFatta:TINTE.melodia,alta)})}
+    S.v.guideNotes.forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end||!mia(n)?TINTE.melodiaFatta:TINTE.melodia,alta)})}
+    const io=tintaMia(),D=duo();if(D&&!d&&S.v.duo.sung.length)c.linea(S.v.duo.sung,(D.now?TINTE.voce:TINTE.menta)+'aa',3,null,ottava(S.v.duo.sung,S.v.melody));
+    c.accordi(accordi(),pos);
     let ora=null;
-    if(S.rec||S.live.length){const a=S.live.filter(p=>p.t>=c.t0&&p.t<=c.t0+c.span),g=c.g;g.strokeStyle=TINTE.voce;g.lineWidth=4;g.lineCap=g.lineJoin='round';g.beginPath();let q=null;for(const p of a){const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}g.stroke();if(q&&pos-q.t<.18&&(S.rec||S.allena))ora=c.y(q.y)}
+    if(S.rec||S.live.length){const a=S.live.filter(p=>p.t>=c.t0&&p.t<=c.t0+c.span),g=c.g;g.strokeStyle=io;g.lineWidth=4;g.lineCap=g.lineJoin='round';g.beginPath();let q=null;for(const p of a){const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}g.stroke();if(q&&pos-q.t<.18&&(S.rec||S.allena))ora=c.y(q.y)}
     else if(d)d.sung&&c.linea(d.sung,TINTE.voce+'cc',3,null,ottava(d.sung,d.curve.length?d.curve:S.v.melody));
-    else if(S.v.voice)c.linea(S.v.voice.sung,TINTE.voce+'cc',3,null,ottava(S.v.voice.sung,S.v.melody));
-    c.testina(pos,ora);
+    else if(S.v.voice)c.linea(S.v.voice.sung,io+'cc',3,null,ottava(S.v.voice.sung,S.v.melody));
+    c.testina(pos,ora,io);
     if(!S.v.guideNotes.length&&!S.v.voice&&!S.live.length){const g=c.g;g.fillStyle=TINTE.nome;g.font='500 17px Testo';g.textAlign='center';g.fillText('Qui comparirà la tua voce mentre canti',c.w/2,c.h/2)}
     const l=song().lyrics;if(!this.ol||!l.length)return;
     let i=l.findIndex(x=>pos<x.end+.15);if(i<0)i=l.length-1;
@@ -127,7 +129,7 @@ P.registra={
   },
   centra(){const e=this.ol?.children[this.now],b=this.ol?.parentElement;if(e)requestAnimationFrame(()=>{this.ol.style.transform=`translateY(${b.clientHeight*.44-e.offsetTop-e.offsetHeight/2}px)`})}
 };
-addEventListener('resize',()=>{if(S.page==='registra')P.registra.centra()});
+addEventListener('resize',()=>{if(S.page==='registra'){P.registra.centra();fila()}});
 P.voto=()=>{
   const t=ripresa(),s=t?.score;if(!s)return t?.clipped?FORTE:'';
   const c=Math.round(s.cents),l=Math.round(s.late),dire=[];
@@ -135,13 +137,14 @@ P.voto=()=>{
   else if(Math.abs(c)>=12)dire.push(c<0?'Tendi a restare un po\' calante.':'Tendi a salire un po\' sopra la nota.');
   if(Math.abs(l)>=45)dire.push(l>0?'Entri spesso in ritardo.':'Entri spesso in anticipo.');
   if(s.cover<75)dire.push('Hai lasciato fuori alcune note.');
-  return `<div class="voto"><p class="n" title="Punteggio di ${esc(t.name)}">${s.total}</p>${[['Intonazione',s.pitch],['Tempo',s.timing],['Note cantate',s.cover]].map(([n,v])=>`<div><span>${n}</span><i style="--v:${v}%"></i><span>${Math.round(v)}</span></div>`).join('')}${dire.length?`<p class="nota" style="margin-top:12px">${dire.join(' ')}</p>`:''}</div>${t.clipped?FORTE:''}`;
+  return `<div class="voto">${duo()?`<h2>${esc(duo().names[t.part||0])}</h2>`:`<p class="n" title="Punteggio di ${esc(t.name)}">${s.total}</p>`}${[['Intonazione',s.pitch],['Tempo',s.timing],['Note cantate',s.cover]].map(([n,v])=>`<div><span>${n}</span><i style="--v:${v}%"></i><span>${Math.round(v)}</span></div>`).join('')}${dire.length?`<p class="nota" style="margin-top:12px">${dire.join(' ')}</p>`:''}</div>${t.clipped?FORTE:''}`;
 };
 const FORTE='<p class="nota" style="color:var(--rosa)">Il microfono era troppo forte: abbassa il volume di ingresso o allontanati un po\'.</p>';
+const chiCanta=t=>duo()&&t.part!=null?duo().names[t.part]:t.singer;
 P.riprese=()=>{
   const s=song();
-  return `<ul class="riprese">${[...s.takes].filter(t=>!(S.fatta?.again&&t.id===S.fatta.prev)).reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(t.singer?`${t.singer}, ${t.name.toLowerCase()}`:t.name)}</b>${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
-  ${s.guide&&s.takes.filter(t=>t.score&&t.name!=='Il meglio').length>1?'<button class="tasto" data-act="meglio" title="Per ogni frase prende la ripresa cantata meglio">Unisci le frasi migliori</button>':''}${S.v.voice&&!due()?`<button class="tasto" data-act="seconda">${s.second?'Riprendi il controcanto':'Canta il controcanto'}</button>`:''}`;
+  return `<ul class="riprese">${[...s.takes].filter(t=>!(S.fatta?.again&&t.id===S.fatta.prev)).reverse().map(t=>`<li class="ripresa ${t.id===s.active?'attiva':''}" data-take="${t.id}" role="button" tabindex="0" aria-pressed="${t.id===s.active}"><b>${esc(chiCanta(t)?`${chiCanta(t)}, ${t.name.toLowerCase()}`:t.name)}</b>${t.shots?.length?'<svg class="film" width="18" height="12" viewBox="0 0 18 12" role="img" aria-label="Con le immagini della webcam"><rect width="12" height="12" rx="2.5"/><path d="m13 5 5-3.500v9L13 7z"/></svg>':''}${t.score?`<span class="v">${t.score.total}</span>`:''}<button data-tm="${t.id}" aria-label="Rinomina o elimina ${esc(t.name)}">⋯</button></li>`).join('')}</ul>
+  ${s.guide&&s.takes.filter(t=>t.score&&t.name!=='Il meglio').length>1?'<button class="tasto" data-act="meglio" title="Per ogni frase prende la ripresa cantata meglio">Unisci le frasi migliori</button>':''}${S.v.voice&&!due()&&!s.duet?`<button class="tasto" data-act="seconda">${s.second?'Riprendi il controcanto':'Canta il controcanto'}</button>`:''}`;
 };
 P.legaRiprese=r=>r.addEventListener('click',async e=>{
   const m=e.target.closest('[data-tm]'),t=e.target.closest('[data-take]'),p=e.target.closest('[data-rp]');
@@ -252,6 +255,7 @@ P.timbro={
       <div class="az riga">${x.trained&&s?`<button class="tasto" data-usa="${esc(x.name)}" aria-pressed="${t.model===x.name}">${t.model===x.name?'In uso':'Usa'}</button>`:''}<button class="tasto" data-voce="${esc(x.name)}">Registrazioni</button><button class="tasto" data-addestra="${esc(x.name)}" ${V.ready&&x.secs>=120?'':'disabled'} title="${V.ready?(x.secs>=120?'':'Servono almeno due minuti di registrazioni'):'Prima installa il componente'}">${x.trained?'Addestra di nuovo':'Addestra'}</button></div></div>`).join('');
     return `<div class="pagina due"><div class="colonna scorre"><p class="intro">Un modello impara la tua voce da 5-10 minuti di registrazioni pulite. Poi ricostruisce ogni ripresa con quel suono: meno stanza, meno microfono, più voce. Registra a volume normale, cantando in tutta la tua estensione.</p>
       ${lista}<div><button class="tasto" data-act="voce-nuova">Nuova voce</button></div>
+      ${song()?.duet?`<p class="nota">In questo duetto il modello vale solo per la voce di ${esc(song().duet.names[t.model?song().duet.model:song().duet.now])}.</p>`:''}
       ${V.list.length?'<p class="nota" style="max-width:74ch">Usa solo la tua voce, o quella di chi ti ha dato il permesso.</p>':''}</div>
       <div class="colonna"><div class="pannello"><h3>Componente della voce</h3>${V.ready?`<div class="riga"><i class="spia"></i><span>Installato${V.gpu?', '+esc(V.gpu.replace('NVIDIA GeForce ','')):', senza scheda NVIDIA'}</span></div><button class="link nota" data-act="officina-via" style="margin-top:12px">Disinstalla</button>`
         :`<p class="nota">L'addestramento usa PyTorch, che non sta nel programma. Si scaricano circa 4 GB e ne servono 9 liberi. Serve una scheda NVIDIA.</p><button class="tasto primo" data-act="officina" style="margin-top:14px">Installa</button>`}</div>
@@ -297,8 +301,6 @@ P.lavora=()=>{
     <div class="passo"><b>Intonazione</b>${seg('tune',s.tune.on?'si':'no',[['no','Spenta'],['si','Accesa']])}${s.tune.on&&voce?'<p class="nota">I dettagli sono nella pagina Intonazione.</p>':''}</div>
     <button class="link" data-act="piano" style="align-self:start">Usa queste scelte anche per le altre canzoni</button></section>`;
 };
-P.spazio=()=>{const m=song().mix,q=(id,n,def)=>pot({id,nome:n,v:m[id],def});
-  return `<section class="gruppo"><h2>Spazio e calore</h2><div class="scelta" data-s="space">${AMBIENTI.map(([x,n])=>`<button data-v="${x}" aria-pressed="${m.space===x}">${n}</button>`).join('')}</div><div class="pots doppi">${q('reverb','Riverbero',.3)}${q('echo','Eco a tempo',.1)}${q('warm','Calore',.25)}</div></section>`};
 /** Cambia chi decide un passaggio: spento, l'IA, oppure a mano. */
 function cambiaPasso(k,v){
   const s=song();
@@ -328,13 +330,13 @@ P.mix={
       ${P.spazio()}
       <section class="gruppo"><h2>Canzone finita</h2><div class="pots doppi">${pot({id:'loud',nome:'Volume finale',v:m.loud,min:-20,max:-9,def:-14,step:1})}<label class="riga" style="font-weight:500">Battiti <input type="number" data-bpm min="40" max="240" step="0.5" value="${song().bpm}" style="width:92px"></label></div></section></div></div>`;
   },
-  lega(r){if(S.v.voice)
-    Palco.lega(r,song(),(p,fine)=>{if(p.coro){Object.assign(song().choirs[p.i],{gain:p.v,pan:p.pan});if(fine)regola('choirs')}else volume(p.id==='base'?0:2,p.v,fine)});
+  lega(r){P.legaStili(r);if(S.v.voice)
+    Palco.lega(r,song(),(p,fine)=>{if(p.duo!=null){const d=song().duet;d.db[p.duo]=p.v;d.pan[p.duo]=p.pan;if(fine)call('duet_mix',{db:d.db,pan:d.pan}).then(lavora).catch(errore)}else if(p.coro){Object.assign(song().choirs[p.i],{gain:p.v,pan:p.pan});if(fine)regola('choirs')}else volume(p.id==='base'?0:2,p.v,fine)});
     pots(r,(k,v,fine)=>{if(k==='choir_db')return volume(3,v<=-40?-60:v,fine);song().mix[k]=v;if(fine){
       // Chi muove un cursore ha deciso: da qui in poi l'IA non lo cambia
       const p=Object.keys(LAVORI).find(p=>LAVORI[p].pots.some(x=>x[0]===k)),prima=p&&modo(p);if(p&&song().auto[p]){song().auto[p]=false;regola('auto',true)}
-      regola('mix',k==='loud');if(p&&modo(p)!==prima||p&&!$(`[data-passo=${p}] [data-m=mano][aria-pressed=true]`,r))disegna()}});
-    r.addEventListener('click',e=>{const c=e.target.closest('button[data-m]');if(c)return cambiaPasso(c.closest('[data-passo]').dataset.passo,c.dataset.m);const b=e.target.closest('button[data-v]');if(b){song().mix.space=b.dataset.v;$$('[data-s=space] button',r).forEach(x=>x.setAttribute('aria-pressed',x===b));regola('mix')}});
+      regola('mix',k==='loud');if(CHIAVI.includes(k))return disegna();if(p&&modo(p)!==prima||p&&!$(`[data-passo=${p}] [data-m=mano][aria-pressed=true]`,r))disegna()}});
+    r.addEventListener('click',e=>{const c=e.target.closest('button[data-m]');if(c)return cambiaPasso(c.closest('[data-passo]').dataset.passo,c.dataset.m);const b=e.target.closest('button[data-v]');if(b){song().mix.space=b.dataset.v;regola('mix');disegna()}});
     r.onchange=e=>{if('bpm'in e.target.dataset)prova(async()=>{S.v=await call('bpm',{bpm:+e.target.value||100});lavora()})}}
 };
 potF.choir_db=v=>v<=-40?'muto':(v>0?'+':'')+v.toFixed(1).replace('.',',')+' dB';

@@ -8,9 +8,10 @@ const ritmo=()=>performance.now();
 async function rileggi(){
   const n=++riletto,v=await call('view').catch(()=>null);if(n!==riletto)return;
   const stessa=v&&S.v&&v.song.id===song().id&&JSON.stringify(v.song.lyrics)===JSON.stringify(song().lyrics);
+  const altra=!v||S.v?.song.id!==v.song.id,acc=store.get('accordi',false)&&v?.chords||[],pari=JSON.stringify(acc)===JSON.stringify(S.acc)&&!v?.song.duet===!S.v?.song.duet;S.acc=acc;
   S.v=v;S.sporco=4;if(!v)return stato('attesa');
-  $('#titolo').textContent=v.song.title;$('#artista').textContent=v.song.artist;
-  if(!stessa){$('#testo').innerHTML=v.song.lyrics.map(l=>`<li>${l.words.map(w=>`<span class="p">${esc(w.text)}</span>`).join(' ')}</li>`).join('');ora=-2;S.live=[]}
+  $('#titolo').textContent=v.song.title;$('#artista').textContent=v.song.duet?v.song.duet.names.join(' e '):v.song.artist;
+  if(!stessa||!pari){const m=suParole(v.song.lyrics,S.acc);$('.righe').classList.toggle('con-accordi',m.size>0);$('#testo').innerHTML=righeTesto(v.song.lyrics,m,!!v.song.duet);ora=-2;if(altra)S.live=[]}
   carta=new Carta($('#note'));[carta.lo,carta.hi]=carta.estremi(v,v.second?[...v.guideNotes,...v.second.notes]:null);
   if(document.body.dataset.stato==='attesa')stato('testo');
 }
@@ -26,15 +27,17 @@ function disegnaTesto(pos){
   $('#pronti').classList.toggle('su',su);if(su)[...$('#pronti').children].forEach((e,k)=>e.classList.toggle('via',manca<=2-k));
 }
 function disegnaNote(pos){
-  const c=carta,v=S.v,d=v.second;c.px=Math.max(14,$('#note').clientHeight/13);c.span=9;c.t0=pos-2.6;c.fondo(true);
-  const alta=Math.min(34,Math.max(10,c.h/(c.hi-c.lo)*.95));
+  const c=carta,v=S.v,d=v.second;c.px=Math.max(14,$('#note').clientHeight/13);c.span=9;c.t0=pos-2.6;c.cima=S.acc?.length?c.px*2.5:0;c.fondo(true);
+  const alta=Math.min(34,Math.max(10,(c.h-c.cima)/(c.hi-c.lo)*.95));
   if(!d)v.lines.flat().forEach(n=>{if(c.vede(n))c.barra(n,n.midi,pos>n.end?TINTE.controFatto:TINTE.contro,alta*.38)});
   (d?d.notes:v.guideNotes).forEach(n=>{if(c.vede(n))c.barra(n,n.midi,d?(pos>n.end?TINTE.controFatto:TINTE.contro):pos>n.end?TINTE.melodiaFatta:TINTE.melodia,alta)});
-  let punto=null,q=null;const g=c.g;
-  g.strokeStyle=TINTE.voce;g.lineWidth=Math.max(4,c.h/42);g.lineCap=g.lineJoin='round';g.beginPath();
+  let punto=null,q=null;const g=c.g,io=tintaMia();
+  if(v.song.duet&&v.duo.sung.length)c.linea(v.duo.sung,(v.song.duet.now?TINTE.voce:TINTE.menta)+'aa',4,null,ottava(v.duo.sung,v.melody));
+  c.accordi(S.acc,pos);
+  g.strokeStyle=io;g.lineWidth=Math.max(4,c.h/42);g.lineCap=g.lineJoin='round';g.beginPath();
   for(const p of S.live){if(p.t<c.t0||p.t>c.t0+c.span)continue;const x=c.x(p.t),y=c.y(p.y);q&&p.t-q.t<.12&&Math.abs(p.y-q.y)<3?g.lineTo(x,y):(g.moveTo(x,y),g.lineTo(x+.1,y));q=p}
   g.stroke();if(q&&pos-q.t<.18)punto=c.y(q.y);
-  c.testina(pos,punto);
+  c.testina(pos,punto,io);
 }
 /** Il voto a tutto schermo, contando fino al risultato. */
 function mostraVoto(t){

@@ -1,5 +1,15 @@
 # Novità
 
+## 1.0.0 (24 dicembre 2026)
+
+- **Duetto.** Scegli chi canta ogni riga, o fai dividere la canzone al programma: una strofa o una riga a testa, i ritornelli insieme. Ognuno registra la sua parte quando vuole, sentendo l'altro in cuffia. Due colori, due voti, due posti sul palco del Mix.
+- **Webcam nel video karaoke.** Ti riprende mentre canti e nel video sei sullo sfondo, con il testo sopra. In un duetto si vede chi sta cantando, e tutti e due quando cantate insieme. Si accende solo se lo chiedi tu, e le immagini restano sul computer.
+- **Stili della voce** pronti: Naturale, Intima, Ballata, Radio, Dal vivo, Anni 80, Telefono. Nei ritornelli se ne può usare un altro.
+- **Accordi** sopra le parole e nella corsia delle note, anche sulla TV. Seguono la tonalità e si correggono a mano.
+- **I tuoi progressi**: i voti nel tempo, come viene ogni nota, le canzoni una per una. Restano anche se elimini una canzone.
+- I tasti che non ci stanno sotto il testo vanno nel menù «Altro».
+- Corretto: con una canzone aperta, un clic in un punto vuoto della scaletta la riapriva.
+
 ## 0.9.1 (23 dicembre 2026)
 
 - **«Togli l'eco della stanza» rifatto da zero.** Il modello usato finora riconosce solo l'eco stereo: con un microfono normale, che è mono, impegnava a lungo la scheda video senza togliere quasi niente. Al suo posto c'è un metodo di calcolo (WPE più un filtro sulle code) fatto per un microfono solo. Gira sul processore in pochi secondi e non tocca la scheda video.

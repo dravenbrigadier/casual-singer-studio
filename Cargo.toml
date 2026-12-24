@@ -1,6 +1,6 @@
 [package]
 name = "casual-singer-studio"
-version = "0.9.1"
+version = "1.0.0"
 description = "Casual Singer Studio - cantare su una base e rifinire la voce con l'IA locale"
 authors = ["Stefano Alessandri"]
 license = "MIT"
@@ -51,6 +51,7 @@ openh264 = "0.9.10"
 mp4 = "0.14"
 rust-motion-aacenc = "1.3.0"
 fontdue = "0.9.5"
+zune-jpeg = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Threading", "Win32_System_Performance", "Win32_System_Variant", "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Win32_Security"] }

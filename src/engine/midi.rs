@@ -424,7 +424,7 @@ fn lines(syl: &[(f64, String)], mel: &[Note]) -> Vec<Line> {
         }
         out.push(cur);
     }
-    out.into_iter().filter(|r| !r.is_empty()).map(|r| Line { start: r[0].start, end: r[r.len() - 1].end, words: r }).collect()
+    out.into_iter().filter(|r| !r.is_empty()).map(|r| Line { start: r[0].start, end: r[r.len() - 1].end, words: r, ..Default::default() }).collect()
 }
 
 static FONT: OnceLock<Res<Arc<SoundFont>>> = OnceLock::new();
@@ -488,6 +488,30 @@ impl Song {
             level(x, -18.);
         }
         Ok((base, guide, mel.map(|m| self.curve(m, up, sp)).unwrap_or_default()))
+    }
+    /// Le note che suonano, istante per istante, senza la batteria: da qui si leggono gli accordi.
+    pub fn frames(&self, o: &Opts) -> Vec<super::chords::Frame> {
+        use super::chords::{Frame, HOP};
+        let sp = o.speed.clamp(0.4, 2.) as f64;
+        let mut v = vec![Frame::default(); (self.dur / sp / HOP) as usize + 1];
+        for (p, ns) in self.notes.iter().filter(|n| n.0.ch != 9) {
+            // La melodia ha note di passaggio: conta poco
+            let w = if Some(*p) == o.melody { 0.25 } else { 1. };
+            for n in ns {
+                let (a, b) = (n.a / sp / HOP + 0.5, n.b / sp / HOP + 0.5);
+                for t in a as usize..=(b as usize).min(v.len() - 1) {
+                    let k = ((t as f64 + 1.).min(b) - (t as f64).max(a)).max(0.) as f32 * w;
+                    let pc = n.key as usize % 12;
+                    v[t].all[pc] += k;
+                    if n.key < 53 {
+                        v[t].low[pc] += k;
+                    }
+                }
+            }
+        }
+        // Un raddoppio in ottava non deve contare come due note
+        v.iter_mut().for_each(|f| f.all.iter_mut().chain(&mut f.low).for_each(|x| *x = x.sqrt()));
+        v
     }
     /// Il controcanto scritto nel file, una linea per voce dalla più acuta, al massimo tre.
     pub fn harmony(&self, o: &Opts, up: i32) -> Vec<Curve> {

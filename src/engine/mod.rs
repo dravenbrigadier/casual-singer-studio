@@ -1,5 +1,7 @@
 //! Il motore: ogni modulo lavora su audio a 44,1 kHz in virgola mobile.
 pub mod audio;
+pub mod cam;
+pub mod chords;
 pub mod codec;
 pub mod denoise;
 pub mod dsp;

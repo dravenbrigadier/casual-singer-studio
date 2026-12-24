@@ -22,6 +22,12 @@ pub struct Mix {
     /// Uno di `SPACES`
     pub space: String,
     pub echo: f32,
+    /// Raddoppio: due copie appena sfasate ai lati
+    pub wide: f32,
+    /// Presenza: la voce davanti, compatta
+    pub push: f32,
+    /// Voce al telefono
+    pub thin: f32,
     pub voice_db: f32,
     pub base_db: f32,
     pub choir_db: f32,
@@ -30,7 +36,25 @@ pub struct Mix {
 }
 impl Default for Mix {
     fn default() -> Self {
-        Mix { denoise: 0.5, dereverb: 0., tone: 0.4, level: 0.6, comp: 0.5, deess: 0.4, warm: 0.25, air: 0.25, reverb: 0.3, space: "piastra".into(), echo: 0.1, voice_db: 0., base_db: 0., choir_db: 0., loud: -14. }
+        Mix { denoise: 0.5, dereverb: 0., tone: 0.4, level: 0.6, comp: 0.5, deess: 0.4, warm: 0.25, air: 0.25, reverb: 0.3, space: "piastra".into(), echo: 0.1, wide: 0., push: 0., thin: 0., voice_db: 0., base_db: 0., choir_db: 0., loud: -14. }
+    }
+}
+
+/// Lo spazio attorno alla voce: quello che uno stile cambia, e che nei ritornelli può essere diverso.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Look {
+    pub reverb: f32,
+    pub space: String,
+    pub echo: f32,
+    pub warm: f32,
+    pub wide: f32,
+    pub push: f32,
+    pub thin: f32,
+}
+impl Look {
+    fn on(&self, m: &Mix) -> Mix {
+        Mix { reverb: self.reverb, space: self.space.clone(), echo: self.echo, warm: self.warm, wide: self.wide, push: self.push, thin: self.thin, ..m.clone() }
     }
 }
 
@@ -278,7 +302,27 @@ impl Net {
 }
 
 /// Catena completa della voce: da mono asciutto a stereo pronto per il banco.
-pub fn voice(x: &[f32], m: &Mix, guide: Option<&[f32]>, bpm: f32) -> Stereo {
+/// `other`: uno spazio diverso per alcuni tratti, in secondi. Le code proseguono oltre il confine.
+pub fn voice(x: &[f32], m: &Mix, other: Option<(&Look, &[(f64, f64)])>, guide: Option<&[f32]>, bpm: f32) -> Stereo {
+    let v = shape(x, m, guide);
+    let Some((look, spans)) = other.filter(|o| !o.1.is_empty()) else { return space(v, m, bpm) };
+    let f = SR as f32 * 0.06;
+    let mut b = vec![0f32; v.len()];
+    for (s, e) in spans {
+        let (s, e) = ((s * SR as f64) as i64, (e * SR as f64) as i64);
+        for i in (s - f as i64).max(0)..(e + f as i64).min(v.len() as i64) {
+            let g = ((i - s) as f32 / f + 0.5).min((e - i) as f32 / f + 0.5).clamp(0., 1.);
+            b[i as usize] = b[i as usize].max(g);
+        }
+    }
+    let a: Vec<f32> = v.iter().zip(&b).map(|(v, g)| v * (1. - g)).collect();
+    b.iter_mut().zip(&v).for_each(|(g, v)| *g *= v);
+    let mut o = space(a, m, bpm);
+    o.add(&space(b, &look.on(m), bpm), 1.);
+    o
+}
+/// Timbro e dinamica: la voce in primo piano, sempre allo stesso volume.
+fn shape(x: &[f32], m: &Mix, guide: Option<&[f32]>) -> Vec<f32> {
     let mut v = x.to_vec();
     Biquad::highpass(85., 0.707).all(&mut v);
     Biquad::highpass(60., 0.707).all(&mut v);
@@ -299,6 +343,33 @@ pub fn voice(x: &[f32], m: &Mix, guide: Option<&[f32]>, bpm: f32) -> Stereo {
         let g = undb(-20. - l);
         v.iter_mut().for_each(|s| *s *= g);
     }
+    v
+}
+/// Colore e ambiente attorno alla voce.
+fn space(mut v: Vec<f32>, m: &Mix, bpm: f32) -> Stereo {
+    // Chi cambia il suono non deve cambiarne il volume
+    let level = |v: &[f32]| loudness(&Stereo::from_mono(v));
+    let was = if m.push > 0.01 || m.thin > 0.01 { level(&v) } else { -99. };
+    if m.push > 0.01 {
+        let mut y = v.clone();
+        compress(&mut y, 1.);
+        Biquad::peak(3200., 0.8, 5.).all(&mut y);
+        let k = 0.75 * m.push;
+        v.iter_mut().zip(&y).for_each(|(a, b)| *a += (b - *a) * k);
+    }
+    if m.thin > 0.01 {
+        let mut y = v.clone();
+        for _ in 0..2 {
+            Biquad::highpass(420., 0.8).all(&mut y);
+            Biquad::lowpass(3100., 0.8).all(&mut y);
+        }
+        y.iter_mut().for_each(|s| *s = (*s * 5.).tanh() * 0.24);
+        v.iter_mut().zip(&y).for_each(|(a, b)| *a += (b - *a) * m.thin.min(1.));
+    }
+    if was > -70. {
+        let g = undb((was - level(&v)).clamp(-12., 18.));
+        v.iter_mut().for_each(|s| *s *= g);
+    }
     if m.warm > 0.01 {
         // Saturazione da nastro: armoniche pari e dispari, livello compensato
         let d = 1. + 3.5 * m.warm;
@@ -311,6 +382,23 @@ pub fn voice(x: &[f32], m: &Mix, guide: Option<&[f32]>, bpm: f32) -> Stereo {
         Biquad::high_shelf(9000., 5. * m.air).all(&mut v);
     }
     let mut o = Stereo::from_mono(&v);
+    if m.wide > 0.01 {
+        let mut y = v.clone();
+        Biquad::highpass(220., 0.707).all(&mut y);
+        let g = 0.55 * m.wide.min(1.);
+        // Ritardi che respirano piano, diversi ai due lati
+        for (c, (ms, hz)) in [(&mut o.l, (13., 0.61)), (&mut o.r, (21., 0.47))] {
+            for (i, s) in c.iter_mut().enumerate() {
+                let d = (ms + 1.6 * (std::f64::consts::TAU * hz * i as f64 / SR as f64).sin()) * SR as f64 / 1000.;
+                let k = i as f64 - d;
+                if k >= 1. {
+                    let (j, q) = (k as usize, k.fract() as f32);
+                    *s += g * (y[j] * (1. - q) + y[(j + 1).min(i)] * q);
+                }
+            }
+        }
+        o.gain(1. / (1. + 0.6 * g * g).sqrt());
+    }
     if m.reverb > 0.01 {
         let mut r = Reverb::new(&m.space);
         let (mut hp, mut lp) = (Biquad::highpass(220., 0.707), Biquad::lowpass(8500., 0.707));
@@ -613,8 +701,8 @@ mod tests {
     fn catena_sempre_finita() {
         let mut x = tone(57., SR * 2);
         x.extend(vec![0.; SR]);
-        let v = voice(&x, &Mix { echo: 1., reverb: 1., warm: 1., comp: 1., air: 1., deess: 1., level: 1., ..Default::default() }, None, 120.);
+        let v = voice(&x, &Mix { echo: 1., reverb: 1., warm: 1., comp: 1., air: 1., deess: 1., level: 1., ..Default::default() }, None, None, 120.);
         assert!(v.l.iter().chain(&v.r).all(|s| s.is_finite()) && v.peak() < 2.);
-        assert!(voice(&vec![0.; SR], &Mix::default(), None, 120.).peak() < 1e-6);
+        assert!(voice(&vec![0.; SR], &Mix::default(), None, None, 120.).peak() < 1e-6);
     }
 }

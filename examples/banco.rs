@@ -47,7 +47,9 @@ fn serve(port: u16, dir: &Path) -> Res<()> {
                 }
                 return Ok(());
             }
-            let (ty, body) = if path == "/call" {
+            let (ty, body) = if path == "/film" {
+                ("application/json", serde_json::to_vec(&match st.film(&b) { Ok(()) => serde_json::json!({ "ok": null }), Err(e) => serde_json::json!({ "error": e }) }).unwrap_or_default())
+            } else if path == "/call" {
                 let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or_default();
                 let r = st.call(v["cmd"].as_str().unwrap_or(""), v["args"].clone());
                 ("application/json", serde_json::to_vec(&match r { Ok(v) => serde_json::json!({ "ok": v }), Err(e) => serde_json::json!({ "error": e }) }).unwrap_or_default())
@@ -85,6 +87,27 @@ fn main() -> Res<()> {
             let y = echo::dry(&x, a[4].parse().unwrap(), p)?;
             println!("\n{:.1}s di voce in {:.2}s", x.len() as f32 / 44100., t.elapsed().as_secs_f32());
             codec::write_wav(Path::new(&a[3]), &dsp::Stereo::from_mono(&y))?;
+        }
+        // Gli accordi di un MIDI: dalle note e dal suono, uno accanto all'altro
+        "accordi" => {
+            let show = |c: &[chords::Chord]| c.iter().map(|c| format!("{:.1} {}{}", c.start, melody::NAMES[c.root as usize], c.kind)).collect::<Vec<_>>().join("  ");
+            let f = Path::new(&a[2]);
+            if midi::is_midi(f) {
+                let m = midi::parse(&std::fs::read(f).ctx("file")?)?;
+                let o = midi::Opts { melody: m.guess, harmony: m.harmony, ..Default::default() };
+                let b = m.render(&o, 0, p)?.0.mono();
+                let k = melody::key(&b, None);
+                let (x, y) = (chords::find(&m.frames(&o), &k), chords::find(&chords::listen(&b, k.cents), &k));
+                println!("\n{}\nnote:  {}\nsuono: {}", k.name(), show(&x), show(&y));
+                let at = |c: &[chords::Chord], t: f64| c.iter().find(|c| t >= c.start && t < c.end).map(|c| (c.root, c.kind == "m"));
+                let n = (m.dur * 10.) as usize;
+                println!("d'accordo {:.0}%", 100. * (0..n).filter(|i| at(&x, *i as f64 / 10.) == at(&y, *i as f64 / 10.)).count() as f64 / n as f64);
+            } else {
+                let b = codec::decode(f)?.0.mono();
+                let t = std::time::Instant::now();
+                let k = melody::key(&b, None);
+                println!("\n{} {:?}\n{}", k.name(), t.elapsed(), show(&chords::find(&chords::listen(&b, k.cents), &k)));
+            }
         }
         "pitch" => {
             let (x, _) = codec::decode(Path::new(&a[2]))?;

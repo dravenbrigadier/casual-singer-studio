@@ -42,7 +42,7 @@ P.passoDue=(c,pos,alta)=>{
 };
 /** Riquadro nella pagina Cori. */
 P.cartaDue=()=>{const s=song(),i=s.choirs.findIndex(c=>c.kind==='tua');
-  return i<0?`<div class="coro tua"><button class="tasto oro" data-act="seconda">Canta il controcanto</button><p class="nota">La canti tu, sopra la tua voce, seguendo ${S.v.lines.length?'la linea del MIDI o una terza':'una terza o una linea tua'}. Il programma la pulisce, la intona e la mette nel mix.</p></div>`:'';
+  return s.duet?'':i<0?`<div class="coro tua"><button class="tasto oro" data-act="seconda">Canta il controcanto</button><p class="nota">La canti tu, sopra la tua voce, seguendo ${S.v.lines.length?'la linea del MIDI o una terza':'una terza o una linea tua'}. Il programma la pulisce, la intona e la mette nel mix.</p></div>`:'';
 };
 AZ.seconda=()=>due()?chiudiSeconda():apriSeconda();
 

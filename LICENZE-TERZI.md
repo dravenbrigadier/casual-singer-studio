@@ -16,8 +16,9 @@ Casual Singer Studio è distribuito con licenza MIT. Contiene o scarica i compon
 | [GeneralUser GS](https://www.schristiancollins.com/generaluser) 2.0.3 | suoni per i MIDI | GeneralUser GS License 2.0, S. Christian Collins |
 | [RustySynth](https://github.com/sinshu/rustysynth) | sintetizzatore MIDI | MIT, Nobuaki Tanaka |
 | Freeverb, di Jezar at Dreampoint | algoritmo di riverbero, riscritto in Rust | pubblico dominio |
-| [OpenH264](https://github.com/cisco/openh264), tramite openh264-rs | compressione dei video, compilata dai sorgenti | BSD a 2 clausole, Cisco Systems (testo sotto) |
+| [OpenH264](https://github.com/cisco/openh264), tramite openh264-rs | compressione e lettura dei video, compilata dai sorgenti | BSD a 2 clausole, Cisco Systems (testo sotto) |
 | [rust-motion-aacenc](https://github.com/sjkim1127/rust-motion) | audio AAC dei video | MIT oppure Apache 2.0; tabelle in MPL 2.0 |
+| [zune-jpeg](https://github.com/etemesi254/zune-image) | immagini della webcam, quando manca H.264 | MIT, Apache 2.0 oppure zlib |
 | [fontdue](https://github.com/mooman219/fontdue), [mp4](https://github.com/alfg/mp4-rust) | scritte e file MP4 | MIT |
 | [Symphonia](https://github.com/pdeljanov/Symphonia) | lettura dei file audio | MPL 2.0 |
 | [Tauri](https://tauri.app/) e le librerie Rust in `Cargo.toml` | finestra e motore | MIT oppure Apache 2.0, salvo dove indicato |

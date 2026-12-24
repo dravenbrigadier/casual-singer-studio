@@ -15,11 +15,64 @@ pub struct Word {
     pub end: f64,
     pub text: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Line {
     pub start: f64,
     pub end: f64,
     pub words: Vec<Word>,
+    /// In un duetto, chi la canta: 0 il primo, 1 il secondo, 2 insieme
+    #[serde(default, skip_serializing_if = "none")]
+    pub who: u8,
+    /// Se fa parte del ritornello, quando l'ha deciso chi usa il programma
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refrain: Option<bool>,
+}
+fn none(v: &u8) -> bool {
+    *v == 0
+}
+/// Quali righe sono del ritornello: quelle segnate a mano, e per le altre quelle che tornano uguali.
+pub fn refrains(l: &[Line]) -> Vec<bool> {
+    let t: Vec<String> = l.iter().map(|l| l.words.iter().map(|w| norm(&w.text)).collect::<Vec<_>>().join(" ")).collect();
+    let same = |i: usize, j: usize| t[i].len() > 3 && like(&t[i], &t[j]) > 0.78;
+    let n = l.len();
+    let mut on = vec![false; n];
+    for i in 0..n {
+        // Un ritornello torna a distanza: due righe uguali di fila sono solo una ripetizione
+        for j in i + 3..n {
+            if !same(i, j) {
+                continue;
+            }
+            let run = (0..n - j).take_while(|k| i + k < j && same(i + k, j + k)).count();
+            let words = |k: usize| l[i + k].words.len();
+            if run >= 2 && (0..run).map(words).sum::<usize>() >= 6 {
+                (0..run).for_each(|k| (on[i + k], on[j + k]) = (true, true));
+            }
+        }
+    }
+    // Una riga sola che cambia in mezzo al ritornello ne fa parte
+    for i in 1..n.saturating_sub(1) {
+        if on[i - 1] && on[i + 1] && l[i].start - l[i - 1].end < 3. && l[i + 1].start - l[i].end < 3. {
+            on[i] = true;
+        }
+    }
+    // Se si ripete quasi tutto non c'è niente da distinguere
+    if on.iter().filter(|x| **x).count() * 10 > n * 8 {
+        on.fill(false);
+    }
+    l.iter().zip(on).map(|(l, on)| l.refrain.unwrap_or(on)).collect()
+}
+/// I tratti di brano coperti dalle righe scelte da `on`, allargati fino a metà delle pause vicine.
+pub fn spans(l: &[Line], on: &[bool]) -> Vec<(f64, f64)> {
+    let mut v: Vec<(f64, f64)> = vec![];
+    for i in (0..l.len()).filter(|i| on.get(*i).copied().unwrap_or(false)) {
+        let a = if i == 0 { l[i].start - 0.5 } else { (l[i].start - 0.5).max(0.5 * (l[i - 1].end + l[i].start)).min(l[i].start) };
+        let b = l.get(i + 1).map_or(l[i].end + 0.8, |n| (l[i].end + 0.8).min(0.5 * (l[i].end + n.start)).max(l[i].end));
+        match v.last_mut() {
+            Some(p) if on[i - 1] && a - p.1 < 2.5 => p.1 = b,
+            _ => v.push((a.max(0.), b)),
+        }
+    }
+    v
 }
 impl Line {
     pub fn text(&self) -> String {
@@ -371,7 +424,7 @@ fn split(a: f64, b: f64, text: &str, c: &Curve) -> Vec<Line> {
     out.into_iter().filter_map(line).collect()
 }
 fn line(w: Vec<Word>) -> Option<Line> {
-    Some(Line { start: w.first()?.start, end: w.last()?.end, words: w })
+    Some(Line { start: w.first()?.start, end: w.last()?.end, words: w, ..Default::default() })
 }
 
 fn norm(s: &str) -> String {
